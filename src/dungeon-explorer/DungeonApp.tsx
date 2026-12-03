@@ -171,11 +171,16 @@ const FIRST_PERSON_FOV = 74;
 const LOOK_SENS = 0.0024;
 const TOUCH_LOOK_SENS = 0.0052;
 const EYE_HEIGHT_CELLS = 1.04;
-/** Jump: take-off speed (m/s) and gravity (m/s^2): about 0.4 m up, 0.45 s in the air. */
-const JUMP_V = 3.5;
+/** Jump: take-off speed (m/s) and gravity (m/s^2), plus timed forward-hop buffering. */
+const JUMP_V = 3.65;
 const GRAVITY = 15.5;
-/** Seconds after landing before he can jump again. */
-const JUMP_REST = 0.32;
+/** Seconds after an untimed landing before a normal jump fires again. */
+const JUMP_REST = 0.12;
+/** Pre-land jump input buffer and post-land sweet-spot window for timed forward hops (s). */
+const JUMP_BUFFER_S = 0.16;
+const HOP_WINDOW_S = 0.16;
+/** Maximum speed multiplier from chaining timed forward hops (modest, non-CS). */
+const HOP_MAX = 1.28;
 /** Pushing a shut door open takes this long (seconds, before interaction speed); shutting one is at once. */
 const DOOR_PUSH_S = 2;
 
@@ -266,6 +271,8 @@ interface Walker {
   z: number;
   yaw: number;
   pitch: number;
+  vx: number;
+  vz: number;
   speedNow: number;
   step: (dt: number, forward: number, strafe: number, speed: number, airborne?: boolean) => void;
   room: () => DungeonRoom | null;
@@ -338,6 +345,12 @@ interface WorldState {
   rand: () => number;
   /** Seconds before he can jump again (after a landing). */
   jumpRest: number;
+  /** Buffered Space/Jump press (s) so pressing right before landing fires on touchdown. */
+  jumpBuffer: number;
+  /** Post-landing window (s) where a timed jump chains into a forward hop. */
+  hopWindow: number;
+  /** Current horizontal speed multiplier from timed hops (1..HOP_MAX). */
+  hopBoost: number;
   /** A bandage at work: hit points still to come back and how fast (per second). */
   regen: { left: number; rate: number };
 }
@@ -1695,6 +1708,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       runT: 0,
       escaped: false,
       jumpRest: 0,
+      jumpBuffer: 0,
+      hopWindow: 0,
+      hopBoost: 1,
       regen: { left: 0, rate: 0 },
     };
     paladinRef.current?.reset();
@@ -1905,6 +1921,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         runT: 0,
         escaped: false,
         jumpRest: 0,
+        jumpBuffer: 0,
+        hopWindow: 0,
+        hopBoost: 1,
         regen: { left: 0, rate: 0 },
       };
       // Coming back to a run left open (runSave.ts): the same floor, the clock where it is now, and
@@ -2240,6 +2259,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     if (!active) {
       attackQueueRef.current = false;
       jumpQueueRef.current = false;
+      world.jumpBuffer = 0;
+      world.hopWindow = 0;
+      world.hopBoost = 1;
     }
     const swinging = paladin !== null && paladin.animator.state !== "none";
     const speed =
@@ -2249,18 +2271,71 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       (spellRef.current.cast ? 0.5 : 1) *
       (1 + statsRef.current.moveSpeed + (spellRef.current.bless > 0 ? SPELL.blessMove : 0) + (spellRef.current.haste > 0 ? SPELL.hasteMove : 0) + (abOn(abilitiesRef.current, abRef.current, "sprint") ? SPRINT_MOVE : 0));
 
-    // A jump needs his feet on the ground, a moment since the last landing, and no shield up or swing under way.
+    // Integrate vertical jump arc first so a buffered jump fires on the exact touchdown frame.
     world.jumpRest = Math.max(0, world.jumpRest - dt);
-    const grounded = world.playerJumpY <= 0.001 && world.playerJumpVy === 0;
+    world.hopWindow = Math.max(0, world.hopWindow - dt);
+    world.jumpBuffer = Math.max(0, world.jumpBuffer - dt);
     if (jumpQueueRef.current) {
       jumpQueueRef.current = false;
-      if (grounded && world.jumpRest <= 0 && !blocking && !swinging) world.playerJumpVy = JUMP_V;
+      if (active) world.jumpBuffer = JUMP_BUFFER_S;
+    }
+    if (world.playerJumpY > 0 || world.playerJumpVy !== 0) {
+      world.playerJumpY += world.playerJumpVy * dt;
+      world.playerJumpVy -= GRAVITY * dt;
+      if (world.playerJumpY <= 0) {
+        // Landing: the plate comes down hard (a jolt and a heavy step), opening the timed-hop window.
+        const impact = -world.playerJumpVy;
+        world.playerJumpY = 0;
+        world.playerJumpVy = 0;
+        world.jumpRest = JUMP_REST;
+        world.hopWindow = HOP_WINDOW_S;
+        if (impact > 2.5) {
+          const pal = paladinRef.current;
+          if (pal) pal.shake.value = Math.min(1, pal.shake.value + 0.12);
+          sfxRef.current?.step(1);
+        }
+      }
+    }
+
+    let grounded = world.playerJumpY <= 0.001 && world.playerJumpVy === 0;
+    if (grounded && world.hopWindow <= 0) {
+      world.hopBoost += (1 - world.hopBoost) * Math.min(1, dt * 10);
+    }
+    if (grounded && world.jumpBuffer > 0 && !blocking && !swinging) {
+      const moving = forward !== 0 || strafe !== 0;
+      const timedHop = world.hopWindow > 0 && moving;
+      if (timedHop || world.jumpRest <= 0) {
+        world.playerJumpVy = JUMP_V;
+        world.jumpBuffer = 0;
+        world.jumpRest = 0;
+        grounded = false;
+        if (timedHop) {
+          world.hopWindow = 0;
+          world.hopBoost = Math.min(HOP_MAX, Math.max(1.14, world.hopBoost + 0.07));
+        } else {
+          world.hopBoost = 1;
+        }
+        if (moving) {
+          const len = Math.hypot(forward, strafe);
+          const f = len > 1 ? forward / len : forward;
+          const s = len > 1 ? strafe / len : strafe;
+          const sin = Math.sin(walker.yaw);
+          const cos = Math.cos(walker.yaw);
+          const dirX = -sin * f + cos * s;
+          const dirZ = -cos * f - sin * s;
+          const takeoff = speed * world.hopBoost;
+          const cur = Math.hypot(walker.vx, walker.vz);
+          const targetSpeed = timedHop ? Math.max(cur, takeoff) : Math.max(cur, takeoff * 0.9);
+          walker.vx = dirX * targetSpeed;
+          walker.vz = dirZ * targetSpeed;
+        }
+      }
     }
 
     const x0 = walker.x;
     const z0 = walker.z;
-    // In the air he keeps the way he was going (only a little steering).
-    walker.step(dt, forward, strafe, speed, !grounded || world.playerJumpVy > 0);
+    // In the air he steers smoothly while carrying his jump/hop momentum.
+    walker.step(dt, forward, strafe, speed * world.hopBoost, !grounded || world.playerJumpVy > 0);
     // Monsters are solid: the fighter is eased out of anything standing in his way.
     for (const m of sim.mobs) {
       if (m.dead) continue;
@@ -2304,25 +2379,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       walker.z = at.z / CELL_M;
     }
 
-    // Smooth vertical stair/basin height + jump arc.
+    // Smooth vertical stair/basin height.
     const targetFloor = world.groundAt();
     world.playerFloor += (targetFloor - world.playerFloor) * (1 - Math.exp(-dt * 12));
-    if (world.playerJumpY > 0 || world.playerJumpVy !== 0) {
-      world.playerJumpY += world.playerJumpVy * dt;
-      world.playerJumpVy -= GRAVITY * dt;
-      if (world.playerJumpY <= 0) {
-        // Landing: the plate comes down hard (a jolt and a heavy step), then a moment to recover.
-        const impact = -world.playerJumpVy;
-        world.playerJumpY = 0;
-        world.playerJumpVy = 0;
-        world.jumpRest = JUMP_REST;
-        if (impact > 2.5) {
-          const pal = paladinRef.current;
-          if (pal) pal.shake.value = Math.min(1, pal.shake.value + 0.12);
-          sfxRef.current?.step(1);
-        }
-      }
-    }
 
     // The corridor traps (traps.ts): they keep moving when he is down; only the living are caught.
     const traps = fl ? trapsRef.current : null;
@@ -2512,6 +2571,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
           world.playerFloor = 0;
           world.playerJumpY = 0;
           world.playerJumpVy = 0;
+          world.jumpBuffer = 0;
+          world.hopWindow = 0;
+          world.hopBoost = 1;
           prevYawRef.current = spot.yaw;
           paladinRef.current?.reset();
           onHudUpdate({ hp: world.hp, maxHp: world.maxHp });

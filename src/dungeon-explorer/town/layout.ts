@@ -20,6 +20,7 @@
 // inside the open-air boxes and out of every solid one.
 import type { StallPlan } from "../dungeon/market";
 import { CELL_M } from "../dungeon/view";
+import { stepWalkerVelocity } from "../dungeon/walker";
 
 export const STEP_UP = 0.5;
 export const STEP_DOWN = 0.62;
@@ -765,20 +766,9 @@ export function createTownWalker(extraSolids: () => Solid[]) {
       w.vz = 0;
       w.speedNow = 0;
     },
-    /** `airborne`: off the ground, he keeps his way and steers only a little. */
+    /** `airborne`: off the ground, he keeps his way and steers smoothly with hop momentum. */
     step(dt: number, forward: number, strafe: number, speed: number, airborne = false) {
-      const len = Math.hypot(forward, strafe);
-      const f = len > 1 ? forward / len : forward;
-      const s = len > 1 ? strafe / len : strafe;
-      const sin = Math.sin(w.yaw);
-      const cos = Math.cos(w.yaw);
-      const tx = (-sin * f + cos * s) * speed;
-      const tz = (-cos * f - sin * s) * speed;
-      const k = 1 - Math.exp(-dt * (airborne ? 1.2 : len > 0 ? 12 : 16));
-      w.vx += (tx - w.vx) * k;
-      w.vz += (tz - w.vz) * k;
-      if (Math.abs(w.vx) < 0.002) w.vx = 0;
-      if (Math.abs(w.vz) < 0.002) w.vz = 0;
+      stepWalkerVelocity(w, dt, forward, strafe, speed, airborne);
       const extra = extraSolids();
       let x = w.x * CELL_M;
       let z = w.z * CELL_M;
