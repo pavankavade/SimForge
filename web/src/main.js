@@ -1,22 +1,19 @@
 // Canonical SimForge web portal router:
-// - Bare `/` (no mode/route query params): renders the lightweight landing selector (loads zero 3D code).
+// - Bare `/` (or `?mode=explorer` / `?hall=explorer`): lands directly in the Dungeon Explorer game.
 // - `?mode=cs` / `?mode=vardhan` (or `/vardhan`): Vardhan's Game Hub (CS Gun Game & Stumble Sandbox).
-// - `?mode=explorer` (or legacy `?hall=explorer`): the Dungeon Crawler (starts in the tavern).
 // - `?mode=crypt` / `?play=1` / `?cam=` / `?shot=` (or legacy `?hall=crypt`): Episode 1 Crypt Hallway.
 // - `?mode=boulder` (or `?hall=boulder`): Episode 2 Boulder Hallway.
 // - `?mode=walls` (or `?hall=walls`): Episode 3 Crushing Walls.
 const params = new URLSearchParams(location.search);
 const mode = params.get("mode") ?? params.get("hall");
 const isVardhan = mode === "vardhan" || mode === "cs" || location.pathname.includes("/vardhan");
-const hasRoute =
-  isVardhan ||
-  Boolean(mode) ||
+const isHallway =
+  mode === "crypt" ||
+  mode === "boulder" ||
+  mode === "walls" ||
   ["play", "cam", "shot", "s", "lab", "class", "film"].some((key) => params.has(key));
 
-if (!hasRoute) {
-  const { renderLanding } = await import("./landing.js");
-  renderLanding();
-} else if (isVardhan) {
+if (isVardhan) {
   document.title = "SimForge — Vardhan's CS Gun Game & Stumble Hub";
   const [{ createElement }, { createRoot }, { VardhanFpsApp }, { VardhanStumbleApp }] = await Promise.all([
     import("react"),
@@ -32,8 +29,8 @@ if (!hasRoute) {
   }
   const isCs = mode === "cs" || !location.search.includes("mode=stumble");
   createRoot(mount).render(createElement(isCs ? VardhanFpsApp : VardhanStumbleApp));
-} else if (mode === "explorer") {
-  document.title = "SimForge — Dungeon Crawler";
+} else if (!isHallway || mode === "explorer") {
+  document.title = "SimForge — 3D Dungeon Explorer";
   const [{ createElement }, { createRoot }, { DungeonApp }] = await Promise.all([
     import("react"),
     import("react-dom/client"),
@@ -45,7 +42,7 @@ if (!hasRoute) {
     mount.id = "root";
     document.body.appendChild(mount);
   }
-  createRoot(mount).render(createElement(DungeonApp, { backHref: "./" }));
+  createRoot(mount).render(createElement(DungeonApp));
 } else if (mode === "boulder") {
   window.__SIMFORGE_PORTAL__ = true;
   await import("../../labs/crypt-hallway/src/boulder/main.js");

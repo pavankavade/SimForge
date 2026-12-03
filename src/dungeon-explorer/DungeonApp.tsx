@@ -91,9 +91,9 @@ import {
   type PaladinSfx,
 } from "../artifacts/characters/paladin";
 
-// A man in full plate: brisk walk, heavy run, and a slow advance behind the shield.
-const WALK_CELLS = 1.5;
-const RUN_CELLS = 2.7;
+// A man in full plate: brisk default stride, Shift to slow-walk carefully, and a slow advance behind the shield.
+const BASE_CELLS = 2.35;
+const SLOW_WALK_CELLS = 1.3;
 const BLOCK_CELLS = 0.95;
 
 // Scratch vectors for the spells' lights (his casting hand, his ward).
@@ -179,8 +179,8 @@ const JUMP_REST = 0.12;
 /** Pre-land jump input buffer and post-land sweet-spot window for timed forward hops (s). */
 const JUMP_BUFFER_S = 0.16;
 const HOP_WINDOW_S = 0.16;
-/** Maximum speed multiplier from chaining timed forward hops (modest, non-CS). */
-const HOP_MAX = 1.28;
+/** Maximum speed multiplier from chaining timed forward hops (subtle cadence boost). */
+const HOP_MAX = 1.12;
 /** Pushing a shut door open takes this long (seconds, before interaction speed); shutting one is at once. */
 const DOOR_PUSH_S = 2;
 
@@ -1443,7 +1443,11 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     };
     const onPointerLock = () => {
       onHudUpdate({ pointerLocked: document.pointerLockElement === dom });
-      if (document.pointerLockElement !== dom) keysRef.current.clear();
+      if (document.pointerLockElement !== dom) {
+        keysRef.current.clear();
+        mouseBlockRef.current = false;
+        attackHeldRef.current = false;
+      }
     };
     const onPointerDown = (e: PointerEvent) => {
       const isTouch = e.pointerType === "touch";
@@ -2251,13 +2255,14 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     const forward = Math.max(-1, Math.min(1, kbForward + tMove.forward)) * still;
     const strafe = Math.max(-1, Math.min(1, kbStrafe + tMove.strafe)) * still;
     const stickMag = Math.hypot(tMove.forward, tMove.strafe);
-    const sprinting =
-      keys.has("ShiftLeft") || keys.has("ShiftRight") || touchSprintRef.current || stickMag > 0.88;
+    const slowWalking =
+      keys.has("ShiftLeft") || keys.has("ShiftRight") || touchSprintRef.current || (stickMag > 0 && stickMag < 0.45);
     const paladin = paladinRef.current;
     const blocking = active && equipmentRef.current.shield && (mouseBlockRef.current || touchBlockRef.current);
     blockingRef.current = blocking;
     if (!active) {
       attackQueueRef.current = false;
+      attackHeldRef.current = false;
       jumpQueueRef.current = false;
       world.jumpBuffer = 0;
       world.hopWindow = 0;
@@ -2265,9 +2270,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     }
     const swinging = paladin !== null && paladin.animator.state !== "none";
     const speed =
-      (blocking ? BLOCK_CELLS : sprinting && drawRef.current <= 0 ? RUN_CELLS : WALK_CELLS) *
+      (blocking ? BLOCK_CELLS : slowWalking || drawRef.current > 0 ? SLOW_WALK_CELLS : BASE_CELLS) *
       (swinging ? 0.72 : 1) *
-      (drawRef.current > 0 ? 0.55 : reloadRef.current.t > 0 ? 0.75 : 1) *
+      (drawRef.current > 0 ? 0.65 : reloadRef.current.t > 0 ? 0.75 : 1) *
       (spellRef.current.cast ? 0.5 : 1) *
       (1 + statsRef.current.moveSpeed + (spellRef.current.bless > 0 ? SPELL.blessMove : 0) + (spellRef.current.haste > 0 ? SPELL.hasteMove : 0) + (abOn(abilitiesRef.current, abRef.current, "sprint") ? SPRINT_MOVE : 0));
 
@@ -2303,7 +2308,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     }
     if (grounded && world.jumpBuffer > 0 && !blocking && !swinging) {
       const moving = forward !== 0 || strafe !== 0;
-      const timedHop = world.hopWindow > 0 && moving;
+      const timedHop = world.hopWindow > 0 && moving && !slowWalking;
       if (timedHop || world.jumpRest <= 0) {
         world.playerJumpVy = JUMP_V;
         world.jumpBuffer = 0;
@@ -2311,7 +2316,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         grounded = false;
         if (timedHop) {
           world.hopWindow = 0;
-          world.hopBoost = Math.min(HOP_MAX, Math.max(1.14, world.hopBoost + 0.07));
+          world.hopBoost = Math.min(HOP_MAX, Math.max(1.06, world.hopBoost + 0.06));
         } else {
           world.hopBoost = 1;
         }
@@ -2631,7 +2636,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
           turnRate: !show.active && dt > 0 ? (walker.yaw - prevYawRef.current) / dt : 0,
           air: world.playerJumpY,
           block: blocking,
-          attack: fighting && attackQueueRef.current && !bowRef.current.inHand,
+          attack: fighting && !bowRef.current.inHand && !spellRef.current.cast && wheelRef.current.ready < 0 && (attackQueueRef.current || attackHeldRef.current),
           firstPerson: fp,
           // Nothing drawn: off-duty arms in third person (first person keeps the bare fists up in view).
           // The bow hangs in the left hand until it is drawn.
@@ -2853,7 +2858,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
             bowRef.current.onHint(`${rest.ing}: your spells come back one charge at a time. Move to get up.`);
           }
         }
-        if (sp.rest.on && (forward !== 0 || strafe !== 0 || attackQueueRef.current || world.playerJumpVy > 0 || blocking)) sp.rest.on = false;
+        if (sp.rest.on && (forward !== 0 || strafe !== 0 || attackQueueRef.current || attackHeldRef.current || world.playerJumpVy > 0 || blocking)) sp.rest.on = false;
         if (sp.rest.on) {
           sp.rest.t += dt;
           if (world.hp < world.maxHp) {
@@ -5748,8 +5753,8 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
           }}
         >
           {hud.pointerLocked
-            ? "Q / E Abilities" + (spells.length ? ` (hold for the spell wheel) · X ${meditates(spells) ? "Meditate" : "Pray"}` : "") + " · 1 / 2 Weapon sets · R Reload bow · 3 / 4 Belt · LMB Swing (hold to draw the bow) · RMB Shield · WASD Move · Shift Run · Space Jump · V Camera · C Orbit · F Use · H Helm · Tab Inventory · M Map · Enter Chat · P Party · Esc Menu"
-            : "Click to capture the mouse · Q / E Abilities" + (spells.length ? ` (hold for the spell wheel) · X ${meditates(spells) ? "Meditate" : "Pray"}` : "") + " · 1 / 2 Weapon sets · R Reload bow · 3 / 4 Belt · Z Swing (hold to draw the bow) · RMB Shield · WASD Move · Shift Run · Space Jump · V Camera · F Use · H Helm · Tab Inventory · M Map · Enter Chat · P Party · Esc Menu"}
+            ? "Q / E Abilities" + (spells.length ? ` (hold for the spell wheel) · X ${meditates(spells) ? "Meditate" : "Pray"}` : "") + " · 1 / 2 Weapon sets · R Reload bow · 3 / 4 Belt · LMB Swing (hold to draw the bow) · RMB Shield · WASD Move · Shift Walk · Space Jump · V Camera · C Orbit · F Use · H Helm · Tab Inventory · M Map · Enter Chat · P Party · Esc Menu"
+            : "Click to capture the mouse · Q / E Abilities" + (spells.length ? ` (hold for the spell wheel) · X ${meditates(spells) ? "Meditate" : "Pray"}` : "") + " · 1 / 2 Weapon sets · R Reload bow · 3 / 4 Belt · Z Swing (hold to draw the bow) · RMB Shield · WASD Move · Shift Walk · Space Jump · V Camera · F Use · H Helm · Tab Inventory · M Map · Enter Chat · P Party · Esc Menu"}
         </div>
       ) : null}
 
@@ -5986,7 +5991,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
                 touchAction: "none",
               }}
             >
-              RUN
+              WALK
             </button>
             <button
               type="button"
