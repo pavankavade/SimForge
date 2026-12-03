@@ -33,6 +33,8 @@ export interface Town {
   setChestOpen: (room: number, slot: number, open: boolean) => void;
   /** Where the townsfolk stand (m), to keep him out of them. */
   npcSpots: () => Array<{ x: number; z: number }>;
+  /** Where the Arena Master stands by the fighting ground gate (m), or null while loading. */
+  arenaMasterSpot: () => { x: number; z: number } | null;
   /** Show the town (and its lights) or hide it while he is below. */
   setActive: (on: boolean) => void;
   /** The nearest lamp's shadow (off on the lower graphics settings, graphics.ts). */
@@ -56,6 +58,8 @@ export interface Town {
     others: Array<{ x: number; z: number }>,
     /** The big map: the whole storey, with its places named. */
     full?: boolean,
+    /** Active AI opponents in the fighting ground (m). */
+    arenaMobs?: Array<{ x: number; z: number; dead: boolean; hostile: boolean }>,
   ) => void;
   dispose: () => void;
 }
@@ -1377,7 +1381,12 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
     let speed = 0;
     let want = n.yaw;
     let arms: L.Waypoint["arms"] | undefined;
-    if (n.wait > 0) {
+    // The Arena Master pauses and faces a challenger who walks up to talk.
+    const amDist = n.plan.name === "Arena Master" && Math.abs(playerAt.y) < 0.6 ? Math.hypot(playerAt.x - n.x, playerAt.z - n.z) : Infinity;
+    if (amDist < 3.2) {
+      want = Math.atan2(playerAt.x - n.x, playerAt.z - n.z);
+      arms = "cross";
+    } else if (n.wait > 0) {
       n.wait -= dt;
       arms = wp.arms;
       if (wp.face !== undefined) want = wp.face;
@@ -1487,6 +1496,10 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
       if (c) c.target = open ? 1 : 0;
     },
     npcSpots: () => npcs.filter((n) => n.p).map((n) => ({ x: n.x, z: n.z })),
+    arenaMasterSpot: () => {
+      const am = npcs.find((n) => n.plan.name === "Arena Master");
+      return am ? { x: am.x, z: am.z } : null;
+    },
     // One open place: there is nothing to swap.
     setZone() {},
     zone: () => "in",
@@ -1591,7 +1604,7 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
         }
       }
     },
-    drawMap(ctx, cw, ch, px, pz, py, time, facing, others, full = false) {
+    drawMap(ctx, cw, ch, px, pz, py, time, facing, others, full = false, arenaMobs = []) {
       const upper = py > 2;
       const plan = upper ? (mapUpper ??= townPlan(true)) : (mapGround ??= townPlan(false));
       // The minimap follows him; the big map fits the whole storey.
@@ -1624,6 +1637,11 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
           if (!n.p) continue;
           drawDot(v, n.x, n.z, "#6ce88a");
         }
+        arenaMobs.forEach((m, i) => {
+          if (m.dead) drawDot(v, m.x, m.z, "#59595c", { r: Math.max(2, 0.25 * v.k) });
+          else if (m.hostile) drawDot(v, m.x, m.z, "#ff5a4a", { pulse: time * 1.4 + i * 0.37 });
+          else drawDot(v, m.x, m.z, "#f2d27a");
+        });
       } else {
         // Rented rooms' chests.
         L.ROOMS.forEach((r, i) => {

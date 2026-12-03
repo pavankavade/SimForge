@@ -78,6 +78,8 @@ export const DAIS_REACH = 2.4;
 /** The arena's sand ring (inside the fence) and its gate on the west side (z range). */
 export const RING = { x0: 14.5, x1: 30, z0: 5, z1: 21 };
 export const RING_GATE = { z0: 11.5, z1: 14.5 };
+/** Middle of the fighting ground (where the Arena Master summons opponents). */
+export const ARENA_CENTER = { x: (RING.x0 + RING.x1) / 2, z: (RING.z0 + RING.z1) / 2 };
 /** Inside the ring (fighting ground): players may strike each other only here. */
 export const inArena = (x: number, z: number) => x > RING.x0 + 0.15 && x < RING.x1 - 0.15 && z > RING.z0 + 0.15 && z < RING.z1 - 0.15;
 

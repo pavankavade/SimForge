@@ -9,6 +9,7 @@ import * as THREE from "three";
 import { ARMOR_SLOTS, createPaladin, type CombatWorld, type Paladin } from "../artifacts/characters/paladin";
 import { randomSpec } from "./CharacterCustomizer";
 import { SEE_THROUGH } from "./dungeon/view";
+import { STAFF_TIP_Z, dressGear, disposeMace } from "./mace";
 import { SNARE_ARM_S, type AcidPuddle, type MobAgent, type Projectile, type Snare } from "./mobSim";
 import { rarityColor } from "./monsters/kinds";
 import { BOW_TIP, arrowGeometry, bowGeometry, crystalGeometry, crystalMaterial, glowTexture, staffGeometry } from "./monsters/props";
@@ -17,8 +18,9 @@ import { createSlimeBody, type SlimeBody } from "./monsters/slimeBody";
 
 export const SKELETON_POOL = 8;
 export const SLIME_POOL = 12;
+export const HUMAN_POOL = 5;
 /** One nameplate per pooled body. */
-export const POOL_SIZE = SKELETON_POOL + SLIME_POOL;
+export const POOL_SIZE = SKELETON_POOL + SLIME_POOL + HUMAN_POOL;
 /** Monsters nearer than this get a body; a body is given back past RELEASE_M. */
 const BIND_M = 20;
 const RELEASE_M = 26;
@@ -29,9 +31,9 @@ const BOLTS = 8;
 const PUDDLES = 24;
 
 interface SkeletonSlot {
-  kind: "skeleton";
+  kind: "skeleton" | "human";
   p: Paladin;
-  bones: SkeletonBones;
+  bones: SkeletonBones | null;
   mob: MobAgent | null;
   prevYaw: number;
   world: CombatWorld;
@@ -95,6 +97,8 @@ export interface MobBodies {
   setNearSkeletons: (n: number) => void;
   /** Show every pooled body for a moment and build its shaders now (at load, not on first sight). */
   warm: (renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => void;
+  /** Build up to `count` living human opponent bodies lazily for the arena fighting ground. */
+  warmHumans: (count: number) => void;
   dispose: () => void;
 }
 
@@ -145,17 +149,24 @@ export async function createMobBodies(
   const staffMat = new THREE.MeshStandardMaterial({ color: 0x3b2c22, roughness: 0.85 });
   const staffHeadMat = new THREE.MeshStandardMaterial({ color: 0x7a5ad8, emissive: 0xa77bff, emissiveIntensity: 1.3, roughness: 0.15, flatShading: true });
 
-  for (let i = 0; i < SKELETON_POOL; i++) {
-    const spec = randomSpec(mulberry32(0x5eed + i * 7919));
-    const p = await createPaladin(gl, { character: spec, fleshless: true });
+  let disposed = false;
+  const makeHumanoidSlot = async (kind: "skeleton" | "human", seed: number): Promise<SkeletonSlot | null> => {
+    const spec = randomSpec(mulberry32(seed));
+    const p = await createPaladin(gl, { character: spec, fleshless: kind === "skeleton" });
+    if (disposed) {
+      p.dispose();
+      return null;
+    }
     p.materials.setEnvIntensity(0.45);
-    // Old steel: duller and browner than the fighter's.
-    p.materials.skinned.steel.color.multiplyScalar(0.62).lerp(new THREE.Color(0x6e5a44), 0.3);
-    p.materials.blade.color.multiplyScalar(0.7).lerp(new THREE.Color(0x6e5a44), 0.25);
+    if (kind === "skeleton") {
+      // Old steel: duller and browner than the fighter's.
+      p.materials.skinned.steel.color.multiplyScalar(0.62).lerp(new THREE.Color(0x6e5a44), 0.3);
+      p.materials.blade.color.multiplyScalar(0.7).lerp(new THREE.Color(0x6e5a44), 0.25);
+    }
     p.setEquipped("tabard", false);
     p.group.visible = false;
     p.group.rotation.order = "YXZ";
-    const bones = attachBones(p);
+    const bones = kind === "skeleton" ? attachBones(p) : null;
     scene.add(p.group, p.fx);
     // Blade +Z, flats ±X: turned so a flat faces up, it lies flat on the flagstones.
     const dropped = p.sword.clone(true);
@@ -173,16 +184,22 @@ export async function createMobBodies(
     bow.visible = s1.visible = s2.visible = nocked.visible = false;
     scene.add(bow, s1, s2, nocked);
 
-    // The staff rides in the right fist like the sword.
+    // Skeletons carry the bone staff; humans carry the wizard's oak staff via dressGear with a glow on its tip.
     const staff = new THREE.Group();
     staff.add(new THREE.Mesh(staffG.shaft, staffMat), new THREE.Mesh(staffG.head, staffHeadMat));
     const staffGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xb98cff, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }));
-    staffGlow.position.set(0, 0, 0.95);
     staffGlow.layers.set(SEE_THROUGH);
-    staff.add(staffGlow);
-    staff.position.copy(p.sword.position);
-    staff.quaternion.copy(p.sword.quaternion);
-    p.sword.parent?.add(staff);
+    if (kind === "skeleton") {
+      staffGlow.position.set(0, 0, 0.95);
+      staff.add(staffGlow);
+      staff.position.copy(p.sword.position);
+      staff.quaternion.copy(p.sword.quaternion);
+      p.sword.parent?.add(staff);
+    } else {
+      staffGlow.position.set(0, 0, STAFF_TIP_Z);
+      p.sword.add(staffGlow);
+      staffGlow.visible = false;
+    }
     staff.visible = false;
 
     const crystal = new THREE.Mesh(crystalGeometry("common"), crystalMaterial("common"));
@@ -190,7 +207,7 @@ export async function createMobBodies(
     crystal.scale.setScalar(1.3);
     scene.add(crystal);
 
-    const slot: SkeletonSlot = { kind: "skeleton", p, bones, mob: null, prevYaw: 0, world: { targets: [target] }, dropped, bow, bowString: [s1, s2], nocked, staff, staffGlow, crystal, skipped: 0 };
+    const slot: SkeletonSlot = { kind, p, bones, mob: null, prevYaw: 0, world: { targets: [target] }, dropped, bow, bowString: [s1, s2], nocked, staff, staffGlow, crystal, skipped: 0 };
     const bounce = { bounce: () => p.animator.bounce() };
     slot.world = {
       targets: [target],
@@ -203,7 +220,12 @@ export async function createMobBodies(
       },
       onClang: () => hooks.onClang(),
     };
-    slots.push(slot);
+    return slot;
+  };
+
+  for (let i = 0; i < SKELETON_POOL; i++) {
+    const slot = await makeHumanoidSlot("skeleton", 0x5eed + i * 7919);
+    if (slot) slots.push(slot);
     onProgress?.(i + 1, SKELETON_POOL);
     // Let a frame through between builds.
     await new Promise((r) => setTimeout(r, 0));
@@ -295,6 +317,7 @@ export async function createMobBodies(
     }
     s.p.group.visible = false;
     s.dropped.visible = false;
+    s.staff.visible = s.staffGlow.visible = false;
     s.bow.visible = s.bowString[0].visible = s.bowString[1].visible = s.nocked.visible = false;
     s.crystal.visible = false;
   };
@@ -306,12 +329,20 @@ export async function createMobBodies(
       return;
     }
     s.prevYaw = m.yaw;
-    for (const k of ARMOR_SLOTS) s.p.setEquipped(k, m.equipment[k]);
-    s.p.setEquipped("tabard", false);
-    s.bones.sync({ helm: m.equipment.helm, gauntlets: m.equipment.gauntlets, sabatons: m.equipment.sabatons });
-    s.bones.setGlow(m.kind.glow, m.elite ? 3.2 : 2.4);
-    if (m.kind.cape !== undefined) s.p.materials.cape.color.setHex(m.kind.cape);
-    s.staff.visible = m.kind.weapon === "staff";
+    if (s.kind === "human") {
+      dressGear(s.p, m.equipment);
+      s.p.setEquipped("sword", m.kind.weapon !== "bow" && m.equipment.sword);
+      s.staff.visible = false;
+      s.staffGlow.visible = m.kind.weapon === "staff";
+    } else {
+      for (const k of ARMOR_SLOTS) s.p.setEquipped(k, m.equipment[k]);
+      s.p.setEquipped("tabard", false);
+      s.bones?.sync({ helm: m.equipment.helm, gauntlets: m.equipment.gauntlets, sabatons: m.equipment.sabatons });
+      s.bones?.setGlow(m.kind.glow, m.elite ? 3.2 : 2.4);
+      if (m.kind.cape !== undefined) s.p.materials.cape.color.setHex(m.kind.cape);
+      s.staff.visible = m.kind.weapon === "staff";
+      s.staffGlow.visible = m.kind.weapon === "staff";
+    }
     s.bow.visible = m.kind.weapon === "bow";
     s.bowString[0].visible = s.bowString[1].visible = s.bow.visible;
     s.nocked.visible = false;
@@ -335,9 +366,9 @@ export async function createMobBodies(
     g.position.set(m.wx, m.wy + 0.17 * fallE, m.wz);
     g.rotation.y = m.yaw;
     g.rotation.x = -m.flinch - (Math.PI / 2) * fallE;
-    if (m.dead) s.bones.setGlow(m.kind.glow, Math.max(0, 2.4 * (1 - m.deadT / 0.6)));
-    // Halfway down it lets go of the sword: it lies by its right hand, flat on the floor.
-    if (m.dead && fall > 0.5 && m.equipment.sword && !s.dropped.visible) {
+    if (m.dead && s.bones) s.bones.setGlow(m.kind.glow, Math.max(0, 2.4 * (1 - m.deadT / 0.6)));
+    // Halfway down it lets go of the sword: it lies by its right hand, flat on the floor (skeletons).
+    if (s.kind === "skeleton" && m.dead && fall > 0.5 && m.equipment.sword && !s.dropped.visible) {
       s.p.setEquipped("sword", false);
       const rx = Math.cos(m.yaw);
       const rz = -Math.sin(m.yaw);
@@ -345,13 +376,13 @@ export async function createMobBodies(
       s.dropped.rotation.set(0, m.yaw + 2.4, Math.PI / 2);
       s.dropped.visible = true;
     }
-    // Down, the mana sets: its crystal rolls out of the ribs onto the floor.
-    if (m.dead && fall >= 1 && !s.crystal.visible) {
+    // Down, the mana sets: its crystal rolls out of the ribs onto the floor (dungeon skeletons only).
+    if (s.kind === "skeleton" && m.dead && fall >= 1 && !s.crystal.visible) {
       s.crystal.visible = true;
       s.crystal.position.set(m.wx - Math.sin(m.yaw) * 0.55, m.wy + 0.04, m.wz - Math.cos(m.yaw) * 0.55);
       s.crystal.rotation.set(1.35, m.yaw + 0.6, 0.2);
     }
-    // A fallen skeleton stops animating once it lies still.
+    // A fallen humanoid stops animating once it lies still.
     if (animate && (!m.dead || m.deadT < 0.9)) {
       const sinF = Math.sin(m.yaw);
       const cosF = Math.cos(m.yaw);
@@ -372,8 +403,8 @@ export async function createMobBodies(
           block: !m.dead && m.blockT > 0 && m.equipment.shield,
           attack: !m.dead && m.attack,
           firstPerson: false,
-          // Without a sword the arms hang and swing; a fallen one's arms go slack.
-          relaxed: m.dead || (w !== "sword" && !arms),
+          // Without a sword (or human staff) the arms hang and swing; a fallen one's arms go slack.
+          relaxed: m.dead || (w !== "sword" && !(s.kind === "human" && w === "staff") && !arms),
           arms,
           gripL: w === "bow" && !m.dead ? "sword" : undefined,
         },
@@ -423,6 +454,24 @@ export async function createMobBodies(
 
   let frameNo = 0;
   let nearSkeletons = SKELETON_POOL;
+  let humanTarget = 0;
+  let humanLoop: Promise<void> | null = null;
+  const runWarmHumans = () => {
+    if (humanLoop) return;
+    humanLoop = (async () => {
+      try {
+        while (!disposed) {
+          const have = slots.filter((s) => s.kind === "human").length;
+          if (have >= humanTarget) break;
+          const slot = await makeHumanoidSlot("human", 0x91a7 + have * 6133);
+          if (slot) slots.push(slot);
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      } finally {
+        humanLoop = null;
+      }
+    })();
+  };
 
   return {
     clear() {
@@ -442,7 +491,7 @@ export async function createMobBodies(
       const bound = new Set(slots.map((s) => s.mob));
       const want = mobs.filter((m) => !bound.has(m) && dist(m) < BIND_M).sort((a, b) => dist(a) - dist(b));
       for (const m of want) {
-        const kind = m.family === "slime" ? "slime" : "skeleton";
+        const kind = m.family === "slime" ? "slime" : m.family === "human" ? "human" : "skeleton";
         const mine = slots.filter((o) => o.kind === kind);
         let s = mine.find((o) => !o.mob);
         if (!s) {
@@ -459,7 +508,7 @@ export async function createMobBodies(
       frameNo++;
       const far = new Set<Slot>();
       if (nearSkeletons < SKELETON_POOL) {
-        const skel = slots.filter((o) => o.kind === "skeleton" && o.mob).sort((a, b) => dist(a.mob as MobAgent) - dist(b.mob as MobAgent));
+        const skel = slots.filter((o) => (o.kind === "skeleton" || o.kind === "human") && o.mob).sort((a, b) => dist(a.mob as MobAgent) - dist(b.mob as MobAgent));
         for (let k = nearSkeletons; k < skel.length; k++) far.add(skel[k]);
       }
 
@@ -574,14 +623,21 @@ export async function createMobBodies(
       }
     },
 
+    warmHumans(count) {
+      humanTarget = Math.max(humanTarget, Math.min(HUMAN_POOL, count));
+      runWarmHumans();
+    },
+
     dispose() {
+      disposed = true;
       for (const s of slots) {
         if (s.kind === "slime") {
           s.b.dispose();
           continue;
         }
         // The dropped sword shares the hand sword's geometry: disposing the body frees both.
-        s.bones.dispose();
+        s.bones?.dispose();
+        disposeMace(s.p);
         scene.remove(s.p.group, s.p.fx, s.dropped, s.bow, s.bowString[0], s.bowString[1], s.nocked, s.crystal);
         s.staffGlow.material.dispose();
         s.p.dispose();

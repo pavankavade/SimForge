@@ -43,6 +43,8 @@ import { createRemotes, type Remotes } from "./net/remotes";
 import { createCoop, type Coop } from "./net/coop";
 import { ChatBox, InviteCards, JoinRunCard, PartyScreen, SpectateBar } from "./Social";
 import { QuestScreen } from "./QuestScreen";
+import { ArenaScreen } from "./ArenaScreen";
+import { DEFAULT_ARENA_CONFIG, createArenaSimulation, describeArenaOpponent, enemyDef, type ArenaBoutConfig, type ArenaSim } from "./arenaSim";
 import { abandon as abandonQuest, accept as acceptQuest, loadQuests, record as recordQuest, saveQuests, turnIn as turnInQuest, type QuestEvent, type QuestState } from "./quests";
 import { HEADSHOT_BONUS, computeStats, headshotMultiplier, type Stats } from "./stats";
 import { ABILITY_KEYS, hasWheel, loadLoadout, saveLoadout, skillById, type AbilitySlots, type Loadout, type SkillId } from "./skills";
@@ -271,8 +273,6 @@ interface Walker {
 
 type Sim = ReturnType<typeof createMobSimulation>;
 type SimLike = Pick<Sim, "mobs" | "projectiles" | "puddles" | "snares" | "events" | "step" | "hit" | "shoot" | "setSnare">;
-/** Town has no monsters to fight. */
-const NO_SIM: SimLike = { mobs: [], projectiles: [], puddles: [], snares: [], events: [], step: () => {}, hit: () => null, shoot: () => {}, setSnare: () => {} };
 
 /**
  * Where the camera may go (world metres): open air with `top` metres under the lid and `bottom`
@@ -381,9 +381,9 @@ interface HudInfo {
   interact: Interact | null;
 }
 
-/** Something within reach: a stall, a door, a chest, a fallen man; in town a room, a stash, the teleporter. */
+/** Something within reach: a stall, a door, a chest, a fallen man; in town a room, a stash, the teleporter, the Arena Master. */
 interface Interact {
-  kind: "trade" | "door" | "chest" | "corpse" | "pile" | "portal" | "rent" | "roomdoor" | "stash" | "teleport" | "tavernDoor" | "player" | "quest";
+  kind: "trade" | "door" | "chest" | "corpse" | "pile" | "portal" | "rent" | "roomdoor" | "stash" | "teleport" | "tavernDoor" | "player" | "quest" | "arena";
   /** Merchant index, door index or container id. */
   key: string;
   verb: string;
@@ -544,10 +544,13 @@ interface DungeonSceneProps {
   /** Something a quest may count (a monster fallen near him, an escape), and the arena's news. */
   onQuestEvent: (e: QuestEvent) => void;
   onArenaEvent: (e: ArenaEvent) => void;
+  arenaSimRef: React.MutableRefObject<ArenaSim | null>;
+  arenaBoutRef: React.MutableRefObject<{ active: boolean; label: string }>;
+  warmArenaHumansRef: React.MutableRefObject<((count: number) => void) | null>;
 }
 
 /** The arena in town: he was knocked out (and is back up), or he knocked someone out. */
-export type ArenaEvent = { type: "down"; by: string } | { type: "up" } | { type: "win"; over: string };
+export type ArenaEvent = { type: "down"; by: string; ai?: boolean } | { type: "up" } | { type: "win"; over: string; ai?: boolean };
 
 /** Seconds a knockout in the arena keeps him down before he is back at the gate. */
 const ARENA_KO_S = 4;
@@ -702,6 +705,9 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   combatLayerRef,
   onQuestEvent,
   onArenaEvent,
+  arenaSimRef,
+  arenaBoutRef,
+  warmArenaHumansRef,
 }) => {
   // The run to pick up again (runSave.ts): used by the first floor built, if it is that floor.
   const resumeRef = useRef(resume);
@@ -1143,7 +1149,13 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     if (w.hp <= 0) {
       w.dead = true;
       w.deadT = 0;
-      onHudUpdate({ hp: w.hp, maxHp: w.maxHp, dead: true, deathCause: hit.how === "acid" ? "Dissolved in acid" : `Slain by ${/^[aeiou]/i.test(m.name) ? "an" : "a"} ${m.name}` });
+      if (w.place === "town") {
+        knockRef.current = { t: 0 };
+        arenaRef.current({ type: "down", by: m.name, ai: true });
+        onHudUpdate({ hp: 0 });
+      } else {
+        onHudUpdate({ hp: w.hp, maxHp: w.maxHp, dead: true, deathCause: hit.how === "acid" ? "Dissolved in acid" : `Slain by ${/^[aeiou]/i.test(m.name) ? "an" : "a"} ${m.name}` });
+      }
     } else onHudUpdate({ hp: w.hp, maxHp: w.maxHp, dead: false });
     onPlayerHurt();
   };
@@ -1243,16 +1255,18 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         if (disposed) b.dispose();
         else {
           bodiesRef.current = b;
+          warmArenaHumansRef.current = (n) => b.warmHumans(n);
           b.setNearSkeletons(qualityRef.current.nearSkeletons);
         }
       })
       .catch((err: unknown) => console.error("mob bodies failed to load", err));
     return () => {
       disposed = true;
+      warmArenaHumansRef.current = null;
       bodiesRef.current?.dispose();
       bodiesRef.current = null;
     };
-  }, [gl, scene, onHudUpdate]);
+  }, [gl, scene, onHudUpdate, warmArenaHumansRef]);
 
   // The other players online (net/remotes.ts): bodies built from what they send, named overhead.
   const remotesRef = useRef<Remotes | null>(null);
@@ -1534,6 +1548,67 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     };
   }, [gl, firstPerson, onHudUpdate, onTouchDetected, attackQueueRef, attackHeldRef, jumpQueueRef, showcaseRef, skillAskRef, spellAskRef, restAskRef, wheelRef, onWheelState]);
 
+  /** Apply the player's melee strike to a simulated mob (dungeon monster or arena AI opponent). */
+  const strikeSimMob = useCallback(
+    (simObj: SimLike, id: number, dirX: number, dirZ: number, rand: () => number, coopObj: Coop | null) => {
+      const m = simObj.mobs.find((o) => o.id === id);
+      const undead = m?.family === "skeleton";
+      const st = statsRef.current;
+      let dmg = (equipmentRef.current.sword ? weaponDamageRef.current : 6) * (0.9 + rand() * 0.2) * (spellRef.current.bless > 0 ? 1 + SPELL.blessDamage : 1);
+      const sk = abOf(abRef.current, "smite");
+      if (abOn(abilitiesRef.current, abRef.current, "smite") && m && !m.dead) {
+        sk.active = 0;
+        dmg += SMITE_DAMAGE * (1 + st.magicalBonus) * (undead ? SPELL.undeadTimes : 1);
+        holyFxRef.current?.burst("smite", m.wx, m.wy + 1, m.wz);
+        spellSfxRef.current?.play("smite");
+      }
+      if (undead) dmg *= 1 + st.undeadBonus;
+      const rg = rogueRef.current;
+      let sneak = false;
+      if (m && !m.dead) {
+        if (rg.ambush > 0) {
+          rg.ambush = 0;
+          dmg *= 1 + HIDE_AMBUSH + st.ambushBonus;
+          sneak = true;
+        }
+        if (st.backstabBonus > 0 && Math.cos(m.yaw - Math.atan2(dirX, dirZ)) > 0.5) {
+          dmg *= 1 + st.backstabBonus;
+          sneak = true;
+        }
+      }
+      if (sneak) spellSfxRef.current?.play("backstab");
+      let r: ReturnType<typeof simObj.hit>;
+      const before = m?.hp ?? 0;
+      if (coopObj && !coopObj.leads()) {
+        coopObj.sendHit(id, dirX, dirZ, dmg);
+        r = !m || m.dead ? null : m.blockT > 0 && m.equipment.shield ? "blocked" : "hit";
+        showDealt(m, before, r, { est: guessDealt(m, dmg) });
+      } else {
+        r = simObj.hit(id, dirX, dirZ, dmg);
+        showDealt(m, before, r);
+      }
+      const ms = monsterSfxRef.current;
+      if (r === "blocked") {
+        sfxRef.current?.clang();
+        paladinRef.current?.animator.bounce();
+      } else if (r && m) {
+        if (r === "hit" && abOn(abilitiesRef.current, abRef.current, "poison_blade")) {
+          const was = rg.poisons.find((q) => q.id === m.id);
+          if (was) was.t = POISON_S;
+          else rg.poisons.push({ id: m.id, t: POISON_S, tick: 1 });
+          holyFxRef.current?.burst("poison", m.wx, m.wy + m.height * 0.6, m.wz);
+          spellSfxRef.current?.play("poison_hit", 0.7);
+        }
+        if (m.family === "slime") ms?.squelch(m.scale);
+        else if (m.family === "human") sfxRef.current?.hit();
+        else ms?.boneHit();
+        if (r === "killed" && m.family === "skeleton") ms?.collapse();
+        if (r === "killed" && m.family === "slime") ms?.squelch(m.scale * 1.6);
+      }
+    },
+    [showDealt]
+  );
+
   // In town: the dungeon put away, the town shown, and he stands in the tavern or on the dais.
   const placedVisitRef = useRef(-1);
   const enterTown = useCallback(() => {
@@ -1572,17 +1647,25 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     // The dungeon's lamp shadows are off up here; the stalls stand out on Guild Street.
     view.setShadows(false);
     marketRef.current?.setVisible(true);
+    const arenaSim = createArenaSimulation((x, y, z) => town.solid(x, y, z));
+    arenaSimRef.current = arenaSim;
+    arenaBoutRef.current = { active: false, label: "" };
     const targets: CombatTarget[] = [];
+    let rs = (townVisit * 7919 + 12345) >>> 0;
+    const rand = () => (rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0) / 4294967296;
     const combat: CombatWorld = {
       targets,
       solid: (x, y, z) => town.solid(x, y, z),
-      // Only in the arena are there targets: other players in the ring (the hub carries the blow).
+      // In the arena: other players (PvP via hub) or AI opponents summoned by the Arena Master.
       onHit: (id, dirX, dirZ) => {
         const to = pvpTargetsRef.current.get(id);
-        if (!to) return;
-        const dmg = (equipmentRef.current.sword ? weaponDamageRef.current : 6) * (0.9 + (worldRef.current?.rand() ?? 0.5) * 0.2);
-        mp.pvp(to, Math.round(dmg * 10) / 10, dirX, dirZ);
-        sfxRef.current?.hit();
+        if (to) {
+          const dmg = (equipmentRef.current.sword ? weaponDamageRef.current : 6) * (0.9 + (worldRef.current?.rand() ?? 0.5) * 0.2);
+          mp.pvp(to, Math.round(dmg * 10) / 10, dirX, dirZ);
+          sfxRef.current?.hit();
+          return;
+        }
+        strikeSimMob(arenaSim, id, dirX, dirZ, rand, null);
       },
       onClang: () => sfxRef.current?.clang(),
       onSwing: (swing) => sfxRef.current?.swing(swing),
@@ -1590,14 +1673,13 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     };
     freeLookRef.current = 0;
     prevYawRef.current = walker.yaw;
-    let rs = (townVisit * 7919 + 12345) >>> 0;
     worldRef.current = {
       place: "town",
       floor: null,
       space: townSpace(town),
       groundAt: () => walker.y / CELL_M,
       walker,
-      sim: NO_SIM,
+      sim: arenaSim,
       playerFloor: walker.y / CELL_M,
       playerJumpY: 0,
       playerJumpVy: 0,
@@ -1609,7 +1691,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       dead: false,
       deadT: 0,
       lastSerial: paladinRef.current ? paladinRef.current.animator.swingSerial : 0,
-      rand: () => (rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0) / 4294967296,
+      rand,
       runT: 0,
       escaped: false,
       jumpRest: 0,
@@ -1632,7 +1714,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       escaped: false,
       interact: null,
     });
-  }, [townVisit, arrival, onHudUpdate, containersRef, rentedRef]);
+  }, [townVisit, arrival, onHudUpdate, containersRef, rentedRef, arenaSimRef, arenaBoutRef, strikeSimMob]);
 
   // The town as soon as he is in it (once per visit; menu changes to the next dive don't move him).
   useEffect(() => {
@@ -1701,6 +1783,8 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       // Down here there is no market (the stalls are in town), and the town is put away.
       marketRef.current?.setFloor(dungeon, [], CELL_M);
       townRef.current?.setActive(false);
+      arenaSimRef.current = null;
+      arenaBoutRef.current = { active: false, label: "" };
       placedVisitRef.current = -1;
       view.group.visible = true;
       view.carriedLight.intensity = 2.8;
@@ -1792,68 +1876,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       const combat: CombatWorld = {
         targets,
         solid: solidAt,
-        onHit: (id, dirX, dirZ) => {
-          // The sword's cut at its rarity (fists without it), less the monster's armour (mobSim.hit).
-          const m = sim.mobs.find((o) => o.id === id);
-          // Bless hits harder; the undead take more from Undead Slaying, and a readied Smite adds holy fire.
-          const undead = m?.family === "skeleton";
-          const st = statsRef.current;
-          let dmg = (equipmentRef.current.sword ? weaponDamageRef.current : 6) * (0.9 + rand() * 0.2) * (spellRef.current.bless > 0 ? 1 + SPELL.blessDamage : 1);
-          const sk = abOf(abRef.current, "smite");
-          if (abOn(abilitiesRef.current, abRef.current, "smite") && m && !m.dead) {
-            sk.active = 0;
-            dmg += SMITE_DAMAGE * (1 + st.magicalBonus) * (undead ? SPELL.undeadTimes : 1);
-            holyFxRef.current?.burst("smite", m.wx, m.wy + 1, m.wz);
-            spellSfxRef.current?.play("smite");
-          }
-          if (undead) dmg *= 1 + st.undeadBonus;
-          // The rogue: out of hiding, and from behind (it faces the way the blade travels).
-          const rg = rogueRef.current;
-          let sneak = false;
-          if (m && !m.dead) {
-            if (rg.ambush > 0) {
-              rg.ambush = 0;
-              dmg *= 1 + HIDE_AMBUSH + st.ambushBonus;
-              sneak = true;
-            }
-            if (st.backstabBonus > 0 && Math.cos(m.yaw - Math.atan2(dirX, dirZ)) > 0.5) {
-              dmg *= 1 + st.backstabBonus;
-              sneak = true;
-            }
-          }
-          if (sneak) spellSfxRef.current?.play("backstab");
-          // In a party the authority's floor takes the blow (net/coop.ts); this copy only sounds it.
-          const co = coopRef.current;
-          let r: ReturnType<typeof sim.hit>;
-          const before = m?.hp ?? 0;
-          if (co && !co.leads()) {
-            co.sendHit(id, dirX, dirZ, dmg);
-            r = !m || m.dead ? null : m.blockT > 0 && m.equipment.shield ? "blocked" : "hit";
-            showDealt(m, before, r, { est: guessDealt(m, dmg) });
-          } else {
-            r = sim.hit(id, dirX, dirZ, dmg);
-            showDealt(m, before, r);
-          }
-          const ms = monsterSfxRef.current;
-          if (r === "blocked") {
-            sfxRef.current?.clang();
-            paladinRef.current?.animator.bounce();
-          } else if (r && m) {
-            // Poisoned Blade: the poison goes in with the blow (and keeps working; see the skill block).
-            if (r === "hit" && abOn(abilitiesRef.current, abRef.current, "poison_blade")) {
-              const was = rg.poisons.find((q) => q.id === m.id);
-              if (was) was.t = POISON_S;
-              else rg.poisons.push({ id: m.id, t: POISON_S, tick: 1 });
-              holyFxRef.current?.burst("poison", m.wx, m.wy + m.height * 0.6, m.wz);
-              spellSfxRef.current?.play("poison_hit", 0.7);
-            }
-            // Bone cracks and rattles; jelly squelches.
-            if (m.family === "slime") ms?.squelch(m.scale);
-            else ms?.boneHit();
-            if (r === "killed" && m.family === "skeleton") ms?.collapse();
-            if (r === "killed" && m.family === "slime") ms?.squelch(m.scale * 1.6);
-          }
-        },
+        onHit: (id, dirX, dirZ) => strikeSimMob(sim, id, dirX, dirZ, rand, coopRef.current),
         onClang: () => sfxRef.current?.clang(),
         onSwing: (swing) => sfxRef.current?.swing(swing),
         onFootstep: () => sfxRef.current?.step(walker.speedNow > 2 ? 1 : 0),
@@ -1956,7 +1979,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [place, seed, roomCount, theme, life, onHudUpdate, scene, containersRef, warmShaders, coopRef, onPileNews, showDealt]);
+  }, [place, seed, roomCount, theme, life, onHudUpdate, scene, containersRef, warmShaders, coopRef, onPileNews, showDealt, strikeSimMob, arenaSimRef, arenaBoutRef]);
 
   // What he drops on the ground lies in a sack at his feet (a container to search with E): pieces
   // dropped close together share one sack; an emptied sack is gone.
@@ -2077,6 +2100,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         if (e.mine) showDealt(e.mob, e.mob.hp + e.dealt, e.result, { head: e.head });
         if (e.result === "blocked") sfxRef.current?.clang();
         else if (e.mob.family === "slime") ms?.squelch(e.mob.scale * (e.result === "killed" ? 1.6 : 1));
+        else if (e.mob.family === "human") sfxRef.current?.hit();
         else {
           ms?.boneHit();
           if (e.result === "killed") ms?.collapse();
@@ -2441,6 +2465,14 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
           tmap.set(++n, o.id);
           world.targets.push({ id: n, x: o.x, y: o.y - o.air, z: o.z, radius: 0.4, height: 1.8 });
         }
+        for (const m of sim.mobs) {
+          if (m.dead) continue;
+          world.targets.push({ id: m.id, x: m.wx, y: m.wy, z: m.wz, radius: m.radius + 0.04, height: m.height });
+        }
+      }
+      if (arenaBoutRef.current.active && sim.mobs.length > 0 && sim.mobs.every((m) => m.dead)) {
+        arenaBoutRef.current.active = false;
+        arenaRef.current({ type: "win", over: arenaBoutRef.current.label, ai: true });
       }
       for (const h of pvpInRef.current.splice(0)) {
         if (h.ko) {
@@ -2564,9 +2596,11 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     attackQueueRef.current = false;
     prevYawRef.current = walker.yaw;
 
+    const canFight = world.place === "dungeon" || (town !== null && Town.inArena(px, pz));
+
     // The abilities on Q and E (skills.ts; the two ability buttons on a phone): Quick Shot speeds the
     // draw for a while, a snare goes down at his feet, Second Wind heals over a few seconds, and so on.
-    // Spell Memory is not run here: it opens the spell wheel (the key handler and the HUD). Down here only.
+    // Spell Memory is not run here: it opens the spell wheel (the key handler and the HUD). Dungeon or fighting ground.
     {
       for (const a of abRef.current.values()) {
         a.cd = Math.max(0, a.cd - dt);
@@ -2577,7 +2611,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       const sd = slot >= 0 ? skillById(abilitiesRef.current[slot]) : null;
       const sk = sd ? abOf(abRef.current, sd.id) : null;
       if (sd && sk && !sd.wheel) {
-        if (world.place !== "dungeon" || world.dead || world.escaped) bowRef.current.onHint("Skills are for the dungeon.");
+        if (!canFight || world.dead || world.escaped) bowRef.current.onHint("Skills are for the dungeon or fighting ground.");
         else if (sk.cd > 0) bowRef.current.onHint(`${sd.name} is ready again in ${Math.ceil(sk.cd)} s.`);
         else {
           sk.total = sd.cooldown * (1 - statsRef.current.cooldownReduction);
@@ -2639,7 +2673,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       // Poison works on (through armour, no stagger), a tick a second; the ambush moment runs out.
       const rg = rogueRef.current;
       rg.ambush = Math.max(0, rg.ambush - dt);
-      if (world.place !== "dungeon") rg.poisons.length = 0;
+      if (!canFight) rg.poisons.length = 0;
       for (let i = rg.poisons.length - 1; i >= 0; i--) {
         const q = rg.poisons[i];
         const m = sim.mobs.find((o) => o.id === q.id);
@@ -2712,6 +2746,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         }
         const ms = monsterSfxRef.current;
         if (m.family === "slime") ms?.squelch(m.scale);
+        else if (m.family === "human") sfxRef.current?.hit();
         else ms?.boneHit();
         if (r === "killed" && m.family === "skeleton") ms?.collapse();
       };
@@ -2727,20 +2762,20 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
           }
         }
       };
-      if (world.place !== "dungeon" || world.dead || world.escaped) {
+      if (!canFight || world.dead || world.escaped) {
         for (const id of list) sp.charges[id] = full(id);
         if (sp.cast) ssfx?.stopCharge();
         sp.cast = null;
         sp.rest.on = false;
         sp.bolts.length = 0;
-        if (world.place !== "dungeon") {
+        if (!canFight) {
           sp.ward.amt = 0;
           sp.bless = 0;
           sp.sanct = null;
           sp.haste = 0;
           sp.free = 0;
         }
-        if (ask >= 0 && ask < list.length && !world.dead) bowRef.current.onHint("Spells are for the dungeon.");
+        if (ask >= 0 && ask < list.length && !world.dead) bowRef.current.onHint("Spells are for the dungeon or fighting ground.");
       } else if (list.length) {
         for (const id of list) if (sp.charges[id] === undefined) sp.charges[id] = full(id);
         sp.bless = Math.max(0, sp.bless - dt);
@@ -2842,6 +2877,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
                   showDealt(m, before, r);
                 }
                 if (m.family === "slime") ms?.squelch(m.scale);
+                else if (m.family === "human") sfxRef.current?.hit();
                 else ms?.boneHit();
                 if (r === "killed" && undead) ms?.collapse();
               }
@@ -3030,7 +3066,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     {
       const bow = bowRef.current;
       const spec = bow.spec;
-      const ready = bow.inHand && !!spec && world.place === "dungeon" && fighting && !world.dead && !show.active && paladin !== null;
+      const ready = bow.inHand && !!spec && canFight && fighting && !world.dead && !show.active && paladin !== null;
       const rl = reloadRef.current;
       if (reloadTouchRef.current) {
         reloadTouchRef.current = false;
@@ -3112,7 +3148,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         drawRef.current = 0;
       }
       // His arrows stuck in the stone come back into the bag as he walks over them.
-      if (world.place === "dungeon" && !world.dead) {
+      if (canFight && !world.dead) {
         let picked = 0;
         for (const p of sim.projectiles) {
           if (p.dead || p.from !== 0 || !p.stuck || p.stuckTo !== undefined) continue;
@@ -3160,7 +3196,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       if (ch) {
         // The wizard aims his bolts with it too.
         const aims = !bow.inHand && spellsRef.current.some((id) => !!spellById(id)?.bolt);
-        const on = (bow.inHand || aims) && world.place === "dungeon" && !show.active && !world.dead;
+        const on = (bow.inHand || aims) && canFight && !show.active && !world.dead;
         ch.style.display = on ? "block" : "none";
         if (aims && on) {
           ch.style.transform = "translate(-50%, -50%) scale(1)";
@@ -3337,6 +3373,14 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         const dd = Math.hypot(ds.x - px, ds.z - pz);
         if (dd < ds.reach && feet < 1 && look(Town.CLERK.x, Town.CLERK.z) > 0.3) {
           consider({ kind: "quest", key: "0", verb: "Speak with", label: "the Guild Representative" }, dd);
+        }
+        // The Arena Master guarding the fighting ground gate: summon and configure AI opponents.
+        const am = town.arenaMasterSpot();
+        if (am && feet < 1) {
+          const ad = Math.hypot(am.x - px, am.z - pz);
+          if (ad < 2.6 && (ad < 1.2 || look(am.x, am.z) > 0.3)) {
+            consider({ kind: "arena", key: "0", verb: "Speak with", label: "the Arena Master" }, ad);
+          }
         }
         // The teleporter: anywhere on the dais near its middle.
         if (feet > Town.DAIS.h * 0.6 && Math.hypot(px - Town.DAIS.x, pz - Town.DAIS.z) < Town.DAIS_REACH) {
@@ -3658,9 +3702,10 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         const mapCtx = canvas.getContext("2d");
         if (!mapCtx) continue;
         if (town) {
-          // The other players on this storey (blue).
+          // The other players on this storey (blue), plus any AI opponents in the fighting ground.
           const others = (remotesRef.current?.views() ?? []).filter((o) => Math.abs(o.y - o.air - world.playerFloor * CELL_M) <= 1.5);
-          town.drawMap(mapCtx, canvas.width, canvas.height, px, pz, world.playerFloor * CELL_M, world.time, facingMap, others, full);
+          const arenaMobs = sim.mobs.map((m) => ({ x: m.wx, z: m.wz, dead: m.dead, hostile: m.hostile }));
+          town.drawMap(mapCtx, canvas.width, canvas.height, px, pz, world.playerFloor * CELL_M, world.time, facingMap, others, full, arenaMobs);
           continue;
         }
         const dungeon = fl?.dungeon;
@@ -3793,7 +3838,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   return null;
 };
 
-type Screen = "play" | "menu" | "inventory" | "character" | "shop" | "loot" | "class" | "party" | "quests" | "lobby" | "trade";
+type Screen = "play" | "menu" | "inventory" | "character" | "shop" | "loot" | "class" | "party" | "quests" | "arena" | "lobby" | "trade";
 
 export interface DungeonAppProps {
   backHref?: string;
@@ -3979,17 +4024,30 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
   }, []);
   // Into the ring: what it is (once each time he steps onto the sand).
   const inRing = hud.roomLabel === "The Arena (fighting ground)";
+  const inFightZone = place === "dungeon" || inRing;
+  const arenaSimRef = useRef<ArenaSim | null>(null);
+  const arenaBoutRef = useRef<{ active: boolean; label: string }>({ active: false, label: "" });
+  const warmArenaHumansRef = useRef<((count: number) => void) | null>(null);
+  const [arenaConfig, setArenaConfig] = useState<ArenaBoutConfig>(DEFAULT_ARENA_CONFIG);
+  const [arenaStatus, setArenaStatus] = useState<{ active: number; total: number }>({ active: 0, total: 0 });
   useEffect(() => {
-    if (inRing) setToast("The fighting ground: other players can strike you here, and you them. A knockout costs nothing.");
+    if (inRing) {
+      const active = arenaSimRef.current?.mobs.filter((m) => !m.dead).length ?? 0;
+      setToast(
+        active > 0
+          ? `The bout is on! Defeat ${active === 1 ? "the challenger" : `all ${active} challengers`} in the ring.`
+          : "The fighting ground: other players (or summoned challengers) can strike you here. A knockout costs nothing."
+      );
+    }
   }, [inRing]);
   // The arena's news: knocked out (and back up), or a bout won.
   const [knockedBy, setKnockedBy] = useState<string | null>(null);
   const handleArenaEvent = useCallback(
     (e: ArenaEvent) => {
-      if (e.type === "down") setKnockedBy(mp.nameOf(e.by));
+      if (e.type === "down") setKnockedBy(e.ai ? e.by : mp.nameOf(e.by));
       else if (e.type === "up") setKnockedBy(null);
       else {
-        setToast(`You bested ${mp.nameOf(e.over)} in the arena!`);
+        setToast(e.ai ? `Victory! You defeated ${e.over} in the fighting ground!` : `You bested ${mp.nameOf(e.over)} in the arena!`);
         handleQuestEvent({ type: "arenaWin" });
       }
     },
@@ -4585,6 +4643,12 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       else if (it.kind === "teleport") descend();
       else if (it.kind === "player") mp.invite(it.key);
       else if (it.kind === "quest") openScreen("quests");
+      else if (it.kind === "arena") {
+        const mobs = arenaSimRef.current?.mobs ?? [];
+        setArenaStatus({ active: mobs.filter((m) => !m.dead).length, total: mobs.length });
+        warmArenaHumansRef.current?.(5);
+        openScreen("arena");
+      }
       else if (it.kind === "tavernDoor") {
         // The screen goes dark, he steps through while it is, and the other side fades in.
         setDoorFadeKey((k) => k + 1);
@@ -4714,13 +4778,13 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
         }
         const cur = screenRef.current;
         if (cur === "play" || cur === "character") openScreen("menu");
-        else if (cur === "menu" || cur === "shop" || cur === "loot" || cur === "party" || cur === "quests") resume();
+        else if (cur === "menu" || cur === "shop" || cur === "loot" || cur === "party" || cur === "quests" || cur === "arena") resume();
         else openScreen("play");
         return;
       }
       // F: trade, search, loot, open or close what is in front of him (and F again walks away).
       if (e.code === "KeyF") {
-        if (screenRef.current === "shop" || screenRef.current === "loot" || screenRef.current === "quests") resume();
+        if (screenRef.current === "shop" || screenRef.current === "loot" || screenRef.current === "quests" || screenRef.current === "arena") resume();
         else if (screenRef.current === "play") interactNow(interactRef.current);
         return;
       }
@@ -4777,6 +4841,31 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [openScreen, resume, interactNow, toggleDraw, applyBeltSlot, openBigMap, closeBigMap]);
+
+  const handleSummonArena = useCallback(
+    (cfg: ArenaBoutConfig) => {
+      const count = Math.max(1, Math.min(5, Math.floor(cfg.count)));
+      const cleanCfg: ArenaBoutConfig = { ...cfg, count };
+      setArenaConfig(cleanCfg);
+      if (enemyDef(cleanCfg.enemyId).family === "human") warmArenaHumansRef.current?.(count);
+      arenaSimRef.current?.spawnBout(cleanCfg);
+      const desc = describeArenaOpponent(cleanCfg.enemyId, cleanCfg.difficulty);
+      const label = `${count}x ${desc.name}`;
+      arenaBoutRef.current = { active: true, label };
+      setArenaStatus({ active: count, total: count });
+      setToast(`The Arena Master summons ${count}x ${desc.name} to the middle of the ring!`);
+      resume();
+    },
+    [resume]
+  );
+
+  const handleClearArena = useCallback(() => {
+    arenaSimRef.current?.clearBout();
+    arenaBoutRef.current = { active: false, label: "" };
+    setArenaStatus({ active: 0, total: 0 });
+    setToast("The Arena Master clears the fighting ground.");
+    resume();
+  }, [resume]);
 
   const isPortrait = viewport.h > viewport.w;
   const isCompact = viewport.w < 760 || viewport.h < 520;
@@ -5043,6 +5132,9 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
           combatLayerRef={combatLayerRef}
           onQuestEvent={handleQuestEvent}
           onArenaEvent={handleArenaEvent}
+          arenaSimRef={arenaSimRef}
+          arenaBoutRef={arenaBoutRef}
+          warmArenaHumansRef={warmArenaHumansRef}
         />
       </Canvas>
       )}
@@ -5682,7 +5774,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
           >
             <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
               {/* The bow's reload and the class skill, beside the fighting buttons. */}
-              {place === "dungeon" && bowInHand && heldSpec ? (
+              {inFightZone && bowInHand && heldSpec ? (
                 <button
                   type="button"
                   onPointerDown={(e) => {
@@ -5694,7 +5786,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
                   RELOAD
                 </button>
               ) : null}
-              {place === "dungeon"
+              {inFightZone
                 ? abilityDefs.map((d, i) => {
                     if (!d) return null;
                     const a = skillHuds[i] ?? NO_SKILL;
@@ -5904,7 +5996,9 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
                               ? "INVITE"
                               : hud.interact.kind === "quest"
                                 ? "QUESTS"
-                                : "LOOT"}
+                                : hud.interact.kind === "arena"
+                                  ? "ARENA"
+                                  : "LOOT"}
             </button>
           ) : (
             <span style={{ display: "inline-block", minWidth: 22, padding: "2px 6px", textAlign: "center", border: "1px solid #e8dcc0", borderRadius: 3, fontSize: 12, fontWeight: 800, color: "#f3e6c4" }}>F</span>
@@ -5933,7 +6027,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       ) : null}
 
       {/* The bow's ammunition: arrows loaded in it / it holds, and in the bag; the reload's bar. */}
-      {showGameHud && bowInHand && heldSpec && place === "dungeon" && screen === "play" && !hud.dead ? (
+      {showGameHud && bowInHand && heldSpec && inFightZone && screen === "play" && !hud.dead ? (
         <div style={{ position: "fixed", left: "50%", top: "calc(50% + 34px)", transform: "translateX(-50%)", zIndex: 9, pointerEvents: "none", textAlign: "center", fontFamily: "system-ui, sans-serif", textShadow: "0 1px 3px #000" }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: (heldBow?.loaded ?? 0) > 0 ? "#f3e6c4" : "#ff8a7a", fontVariantNumeric: "tabular-nums" }}>
             {heldBow?.loaded ?? 0} / {heldSpec.capacity}
@@ -5951,10 +6045,10 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       ) : null}
 
       {/* The caster's spells (5–9) and praying (X). */}
-      {showGameHud && !isTouchUI && spells.length && place === "dungeon" && screen === "play" && !hud.dead ? <SpellBar spells={spells} hud={spellHud} ready={wheelUi.ready} /> : null}
+      {showGameHud && !isTouchUI && spells.length && inFightZone && screen === "play" && !hud.dead ? <SpellBar spells={spells} hud={spellHud} ready={wheelUi.ready} /> : null}
 
       {/* Hidden (the rogue's Hide): the world darkens at the edges while the shadows hold him. */}
-      {showGameHud && abilityDefs.some((d, i) => d?.id === "hide" && (skillHuds[i]?.active ?? 0) > 0) && place === "dungeon" && !hud.dead ? (
+      {showGameHud && abilityDefs.some((d, i) => d?.id === "hide" && (skillHuds[i]?.active ?? 0) > 0) && inFightZone && !hud.dead ? (
         <div
           style={{
             position: "fixed",
@@ -5967,7 +6061,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       ) : null}
 
       {/* The abilities on Q and E: name (or the readied spell), then the cooldown; green while running. */}
-      {showGameHud && !isTouchUI && place === "dungeon" && screen === "play" && !hud.dead && abilityDefs.some((d) => !!d) ? (
+      {showGameHud && !isTouchUI && inFightZone && screen === "play" && !hud.dead && abilityDefs.some((d) => !!d) ? (
         <div style={{ position: "fixed", left: "50%", bottom: 132, transform: "translateX(-50%)", zIndex: 9, pointerEvents: "none", display: "flex", gap: 8, fontFamily: "system-ui, sans-serif" }}>
           {abilityDefs.map((d, i) => {
             if (!d) return null;
@@ -6027,6 +6121,17 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       {tradeState.session ? <TradeWindow inv={inv} icons={allIcons} compact={mobileMode} /> : null}
       {screen === "party" ? <PartyScreen onClose={resume} compact={mobileMode} inDungeon={place === "dungeon"} /> : null}
       {screen === "quests" ? <QuestScreen quests={quests} compact={mobileMode} onClose={resume} {...questActions} /> : null}
+      {screen === "arena" ? (
+        <ArenaScreen
+          config={arenaConfig}
+          activeCount={arenaStatus.active}
+          totalCount={arenaStatus.total}
+          onSummon={handleSummonArena}
+          onClear={handleClearArena}
+          onClose={resume}
+          compact={mobileMode}
+        />
+      ) : null}
       {/* Knocked out in the arena: a moment on the sand, then back at the gate (nothing is lost). */}
       {knockedBy && place === "town" ? (
         <div style={{ position: "fixed", top: "38%", left: "50%", transform: "translate(-50%, -50%)", zIndex: 19, textAlign: "center", pointerEvents: "none" }}>
@@ -6080,7 +6185,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       </div>
 
       {/* Phone: the readied spell (tap to put it away) and PRAY, in a row over the belt. */}
-      {showGameHud && isTouchUI && !hud.loading && !hud.dead && place === "dungeon" && spells.length ? (
+      {showGameHud && isTouchUI && !hud.loading && !hud.dead && inFightZone && spells.length ? (
         <div style={{ position: "fixed", zIndex: 11, left: "max(18px, env(safe-area-inset-left))", bottom: "calc(max(18px, env(safe-area-inset-bottom)) + 178px)", touchAction: "none" }}>
           <SpellButtons
             spells={spells}
@@ -6098,7 +6203,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       ) : null}
 
       {/* The spell wheel: held open on its key (point with the mouse), or tapped open on a phone. */}
-      {showGameHud && wheelUi.open && place === "dungeon" && !hud.dead && spells.length ? (
+      {showGameHud && wheelUi.open && inFightZone && !hud.dead && spells.length ? (
         <div style={{ position: "fixed", inset: 0, zIndex: 13, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: isTouchUI ? "auto" : "none", background: isTouchUI ? "rgba(0,0,0,0.25)" : "none" }}>
           <SpellWheel
             spells={spells}

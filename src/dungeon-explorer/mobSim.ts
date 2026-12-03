@@ -32,7 +32,7 @@ export interface MobStats {
 export interface MobAgent {
   id: number;
   kind: MobKind;
-  family: MobFamily;
+  family: MobFamily | "human";
   /** "Skeleton Soldier", "Elite Slime", ... */
   name: string;
   rarity: Rarity;
