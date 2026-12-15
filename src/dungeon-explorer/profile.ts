@@ -98,17 +98,28 @@ export function loadProfile(): Profile {
 
 const api = (id: string) => `/api/profile/${encodeURIComponent(id)}`;
 
-/** The server's copy, or null (none yet, or no server: local play only). `token`: his session. */
-export async function fetchCloud(id: string, token: string): Promise<CloudSave | null> {
+/** The answer of one cloud read: a save, no save yet, no cloud to talk to, or a retryable failure. */
+export type CloudFetch =
+  | { status: "ok"; save: CloudSave }
+  | { status: "none" }
+  | { status: "offline" }
+  | { status: "error" };
+
+/** The server's copy, or why it could not be read. `token`: his session. */
+export async function fetchCloud(id: string, token: string): Promise<CloudFetch> {
   try {
     const r = await fetch(api(id), { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
-    if (!r.ok) return null;
-    if (!(r.headers.get("content-type") ?? "").includes("application/json")) return null;
+    if (r.status === 404) return { status: "none" };
+    // No server here (the local dev server, or storage not set up), or the session is not
+    // accepted (401) or the player is another account's (403): local play only.
+    if (r.status === 401 || r.status === 403 || r.status === 405 || r.status === 503) return { status: "offline" };
+    if (!r.ok) return { status: "error" };
+    if (!(r.headers.get("content-type") ?? "").includes("application/json")) return { status: "error" };
     const s = (await r.json()) as Partial<CloudSave>;
-    if (!s || !s.inventory || !s.town || typeof s.updated !== "number") return null;
-    return s as CloudSave;
+    if (!s || !s.inventory || typeof s.inventory !== "object" || !s.town || typeof s.town !== "object" || typeof s.updated !== "number" || !Number.isFinite(s.updated)) return { status: "error" };
+    return { status: "ok", save: s as CloudSave };
   } catch {
-    return null;
+    return { status: "error" };
   }
 }
 
@@ -116,12 +127,36 @@ export async function fetchCloud(id: string, token: string): Promise<CloudSave |
 export function createCloudSync(id: string, token: string) {
   let pending: CloudSave | null = null;
   let timer = 0;
+  let retryTimer = 0;
+  let backoff = 2000;
+  let inFlight = false;
   let offline = false;
-  const send = (keepalive = false) => {
+  let stopped = false;
+  const logOffline = (r: Response) => {
+    // No server here (the local dev server, or storage not set up), or the session is not
+    // accepted (401) or the player is another account's (403): stop trying.
+    if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 405 || r.status === 503) {
+      offline = true;
+      pending = null;
+      return true;
+    }
+    return false;
+  };
+  const send = (keepalive: boolean, allowRetry: boolean) => {
     window.clearTimeout(timer);
+    if (offline || inFlight || !pending) return;
     const body = pending;
     pending = null;
-    if (!body || offline) return;
+    inFlight = true;
+    const retry = () => {
+      inFlight = false;
+      // Keep the newest save (if a newer push came in while this one was in flight).
+      if (!pending) pending = body;
+      if (offline || !allowRetry) return;
+      window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => send(false, true), backoff);
+      backoff = Math.min(60_000, backoff * 2);
+    };
     fetch(api(id), {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -129,25 +164,40 @@ export function createCloudSync(id: string, token: string) {
       keepalive,
     })
       .then((r) => {
-        // No server here (the local dev server, or storage not set up), or the session is not
-        // accepted (401) or the player is another account's (403): stop trying.
-        if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 405 || r.status === 503) offline = true;
+        if (logOffline(r)) {
+          inFlight = false;
+          return;
+        }
+        if (!r.ok) {
+          retry();
+          return;
+        }
+        inFlight = false;
+        backoff = 2000;
+        if (pending && !stopped) {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => send(false, true), 500);
+        }
       })
-      .catch(() => {});
+      .catch(() => retry());
   };
   const onHide = () => {
-    if (document.visibilityState === "hidden") send(true);
+    if (document.visibilityState === "hidden") send(true, true);
   };
   document.addEventListener("visibilitychange", onHide);
   return {
     push(save: CloudSave) {
       pending = save;
+      if (offline || stopped) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => send(), 1500);
+      timer = window.setTimeout(() => send(false, true), 1500);
     },
     dispose() {
-      send(true);
+      stopped = true;
+      window.clearTimeout(timer);
+      window.clearTimeout(retryTimer);
       document.removeEventListener("visibilitychange", onHide);
+      if (pending && !offline && !inFlight) send(true, false);
     },
   };
 }

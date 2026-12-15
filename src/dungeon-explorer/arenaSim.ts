@@ -816,7 +816,8 @@ export function createArenaSimulation(solid: (x: number, y: number, z: number) =
               break;
             }
           }
-          if (p.dead) break;
+          // It struck a monster (dead or stuck in him): do not also test the wall or floor.
+          if (p.dead || p.stuck) break;
         }
         if (p.from !== 0) {
           for (let w = 0; w < party.length; w++) {

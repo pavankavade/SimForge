@@ -181,51 +181,6 @@ function mulberry32(seed: number) {
   };
 }
 
-/** Shortest walkable grid path (cells) between two walkable coordinates. */
-function findPath(d: DungeonData, sx: number, sz: number, tx: number, tz: number, maxExpand = 350): Array<[number, number]> {
-  const { W, H, walkable } = d;
-  const x0 = Math.max(0, Math.min(W - 1, Math.floor(sx)));
-  const z0 = Math.max(0, Math.min(H - 1, Math.floor(sz)));
-  const x1 = Math.max(0, Math.min(W - 1, Math.floor(tx)));
-  const z1 = Math.max(0, Math.min(H - 1, Math.floor(tz)));
-  if (x0 === x1 && z0 === z1) return [[x1 + 0.5, z1 + 0.5]];
-
-  const start = z0 * W + x0;
-  const goal = z1 * W + x1;
-  const prev = new Int32Array(W * H).fill(-1);
-  const vis = new Uint8Array(W * H);
-  const queue = [start];
-  vis[start] = 1;
-  let found = false;
-  let expanded = 0;
-
-  for (let head = 0; head < queue.length && expanded < maxExpand; head++) {
-    const c = queue[head];
-    if (c === goal) {
-      found = true;
-      break;
-    }
-    expanded++;
-    const x = c % W;
-    const z = Math.floor(c / W);
-    const nbrs = [x > 0 ? c - 1 : -1, x < W - 1 ? c + 1 : -1, z > 0 ? c - W : -1, z < H - 1 ? c + W : -1];
-    for (const n of nbrs) {
-      if (n >= 0 && walkable[n] && !vis[n]) {
-        vis[n] = 1;
-        prev[n] = c;
-        queue.push(n);
-      }
-    }
-  }
-  if (!found) return [];
-  const out: Array<[number, number]> = [];
-  for (let c = goal; c !== start && c !== -1; c = prev[c]) {
-    out.push([(c % W) + 0.5, Math.floor(c / W) + 0.5]);
-  }
-  out.reverse();
-  return out;
-}
-
 /** Damage left after armour: the same curve for the fighter and for them. */
 export const armorReduction = (armor: number): number => armor / (armor + 250);
 
@@ -359,6 +314,98 @@ export function createMobSimulation(
   const rng = mulberry32((d.seed ^ 0x7f4a7c15) >>> 0);
   const collider = createAgentCollider(d, 0.24);
 
+  // Reusable path-finding buffers (stamped per search, so no per-repath grid allocation).
+  const pathCells = d.W * d.H;
+  const pathPrev = new Int32Array(pathCells);
+  const pathSeen = new Int32Array(pathCells);
+  const pathQueue = new Int32Array(pathCells);
+  let pathGen = 0;
+
+  /**
+   * Shortest walkable grid path (cells) between two coordinates. If the goal cell is not walkable
+   * (the fighter stands beside a prop or on a doorway's edge), it heads for the nearest walkable
+   * cell beside it. If the expansion budget runs out, it returns the explored path closest to the
+   * goal instead of nothing, so the monster keeps moving and does not repath every frame.
+   */
+  const findPath = (sx: number, sz: number, tx: number, tz: number, maxExpand = 350): Array<[number, number]> => {
+    const { W, H, walkable } = d;
+    const x0 = Math.max(0, Math.min(W - 1, Math.floor(sx)));
+    const z0 = Math.max(0, Math.min(H - 1, Math.floor(sz)));
+    const x1 = Math.max(0, Math.min(W - 1, Math.floor(tx)));
+    const z1 = Math.max(0, Math.min(H - 1, Math.floor(tz)));
+    if (x0 === x1 && z0 === z1) return [[x1 + 0.5, z1 + 0.5]];
+
+    const start = z0 * W + x0;
+    const goal = z1 * W + x1;
+    const goalOpen = !!walkable[goal];
+    const gen = ++pathGen;
+    let head = 0;
+    let tail = 0;
+    pathQueue[tail++] = start;
+    pathSeen[start] = gen;
+    let target = -1;
+    let best = start;
+    let bestH = Math.abs(x1 - x0) + Math.abs(z1 - z0);
+    let expanded = 0;
+
+    for (; head < tail && expanded < maxExpand; head++) {
+      const c = pathQueue[head];
+      const x = c % W;
+      const z = Math.floor(c / W);
+      // The goal cell itself, or (when it is blocked) any walkable cell touching it.
+      if (c === goal || (!goalOpen && Math.abs(x - x1) <= 1 && Math.abs(z - z1) <= 1)) {
+        target = c;
+        break;
+      }
+      const h = Math.abs(x - x1) + Math.abs(z - z1);
+      if (h < bestH) {
+        bestH = h;
+        best = c;
+      }
+      expanded++;
+      if (x > 0) {
+        const n = c - 1;
+        if (walkable[n] && pathSeen[n] !== gen) {
+          pathSeen[n] = gen;
+          pathPrev[n] = c;
+          pathQueue[tail++] = n;
+        }
+      }
+      if (x < W - 1) {
+        const n = c + 1;
+        if (walkable[n] && pathSeen[n] !== gen) {
+          pathSeen[n] = gen;
+          pathPrev[n] = c;
+          pathQueue[tail++] = n;
+        }
+      }
+      if (z > 0) {
+        const n = c - W;
+        if (walkable[n] && pathSeen[n] !== gen) {
+          pathSeen[n] = gen;
+          pathPrev[n] = c;
+          pathQueue[tail++] = n;
+        }
+      }
+      if (z < H - 1) {
+        const n = c + W;
+        if (walkable[n] && pathSeen[n] !== gen) {
+          pathSeen[n] = gen;
+          pathPrev[n] = c;
+          pathQueue[tail++] = n;
+        }
+      }
+    }
+    if (target < 0) target = best;
+    if (target === start) return [];
+    const out: Array<[number, number]> = [];
+    for (let c = target; c !== start; c = pathPrev[c]) {
+      out.push([(c % W) + 0.5, Math.floor(c / W) + 0.5]);
+    }
+    out.reverse();
+    return out;
+  };
+
   // Which door each doorway cell belongs to. A grid path through a wide doorway may use a side
   // cell, behind the stone beside the door: routes go through the door's middle instead.
   const gates = doors?.arches ?? [];
@@ -401,11 +448,15 @@ export function createMobSimulation(
    * the first shut door.
    */
   const route = (m: MobAgent, tx: number, tz: number, maxExpand?: number): Array<[number, number]> => {
-    const cells = findPath(d, m.cx, m.cz, tx, tz, maxExpand);
+    const cells = findPath(m.cx, m.cz, tx, tz, maxExpand);
     m.gated = false;
     if (!cells.length || !gates.length) return cells;
     const list: Array<[number, number]> = [[Math.floor(m.cx) + 0.5, Math.floor(m.cz) + 0.5], ...cells];
-    const gateAt = (p: [number, number]) => gateOf[Math.floor(p[1]) * d.W + Math.floor(p[0])];
+    const gateAt = (p: [number, number]) => {
+      const x = Math.floor(p[0]);
+      const y = Math.floor(p[1]);
+      return x < 0 || y < 0 || x >= d.W || y >= d.H ? -1 : gateOf[y * d.W + x];
+    };
     const out: Array<[number, number]> = [];
     for (let k = 0; k < list.length; ) {
       const gi = gateAt(list[k]);
@@ -464,6 +515,7 @@ export function createMobSimulation(
   }
 
   const mobs: MobAgent[] = [];
+  const mobById = new Map<number, MobAgent>();
   const projectiles: Projectile[] = [];
   const puddles: AcidPuddle[] = [];
   const events: MobEvent[] = [];
@@ -521,6 +573,7 @@ export function createMobSimulation(
       swings: 0,
     };
     mobs.push(m);
+    mobById.set(m.id, m);
     return m;
   };
 
@@ -570,9 +623,12 @@ export function createMobSimulation(
   /** It turns hostile and calls out: the calm monsters of its room near it join in. */
   const alertRoom = (m: MobAgent) => {
     m.hostile = true;
+    const near2 = ALERT_M * ALERT_M;
     for (const o of mobs) {
       if (o.dead || o.hostile || o.homeRoomId !== m.homeRoomId) continue;
-      if (Math.hypot(o.wx - m.wx, o.wz - m.wz) < ALERT_M) {
+      const dx = o.wx - m.wx;
+      const dz = o.wz - m.wz;
+      if (dx * dx + dz * dz < near2) {
         o.hostile = true;
         o.repath = 0;
       }
@@ -707,7 +763,7 @@ export function createMobSimulation(
       if (p.stuck) {
         // Stuck in a monster: it rides along with him, and comes out when he falls.
         if (p.stuckTo !== undefined) {
-          const m = mobs.find((o) => o.id === p.stuckTo);
+          const m = mobById.get(p.stuckTo);
           if (!m || m.dead) {
             p.dead = true;
             continue;
@@ -720,7 +776,7 @@ export function createMobSimulation(
         }
         continue;
       }
-      const caster = p.kind === "bolt" ? mobs.find((o) => o.id === p.from) : undefined;
+      const caster = p.kind === "bolt" ? mobById.get(p.from) : undefined;
       const pl = party[caster ? caster.target : 0] ?? party[0];
       if (p.kind === "bolt" && pl && !pl.dead) {
         // A bolt bends gently toward him.
@@ -774,7 +830,8 @@ export function createMobSimulation(
               break;
             }
           }
-          if (p.dead) break;
+          // It struck a monster (dead or stuck in him): do not also test the wall behind him.
+          if (p.dead || p.stuck) break;
         }
         // The fighters: a capsule from the feet to the crown (their arrows pass their friends).
         if (p.from !== 0) {
@@ -786,7 +843,7 @@ export function createMobSimulation(
               p.dead = true;
               events.push({
                 type: "hit",
-                mob: mobs.find((o) => o.id === p.from) ?? mobs[0],
+                mob: mobById.get(p.from) ?? mobs[0],
                 damage: p.damage,
                 fromX: p.x - p.vx,
                 fromZ: p.z - p.vz,
@@ -845,8 +902,13 @@ export function createMobSimulation(
       if (q.t < SNARE_ARM_S) continue;
       if (q.caught !== null) {
         // Held: it stays put until the jaws let go (or it dies).
-        const m = mobs.find((o) => o.id === q.caught);
-        if (m && !m.dead && q.caughtT < (m.kind.boss ? 1.2 : SNARE_HOLD_S)) {
+        const m = mobById.get(q.caught);
+        if (!m || m.dead) {
+          q.caught = null;
+          q.caughtT = 0;
+          continue;
+        }
+        if (q.caughtT < (m.kind.boss ? 1.2 : SNARE_HOLD_S)) {
           m.stun = Math.max(m.stun, 0.1);
           m.kx = m.kz = 0;
         }
@@ -1129,7 +1191,7 @@ export function createMobSimulation(
    * "blocked" (its shield took it), "hit" (damage dealt) or "killed".
    */
   const hit = (id: number, dirX: number, dirZ: number, damage: number, soft = false): "blocked" | "hit" | "killed" | null => {
-    const m = mobs.find((o) => o.id === id);
+    const m = mobById.get(id);
     if (!m || m.dead) return null;
     if (!m.hostile) alertRoom(m);
     // A raised shield facing the cut takes it (not poison already in the blood).
@@ -1226,11 +1288,22 @@ export function createMobSimulation(
       place(m, dt);
     }
     for (const p of projectiles) {
-      if (p.dead || p.stuck) continue;
+      if (p.dead) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.dead = true;
+        continue;
+      }
+      if (p.stuck) continue;
       if (p.kind === "arrow") p.vy -= ARROW_G * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
+    }
+    if (projectiles.length > 60) {
+      const live = projectiles.filter((p) => !p.dead);
+      projectiles.length = 0;
+      projectiles.push(...live);
     }
     for (const q of puddles) q.t += dt;
     stepSnares(dt, false);
@@ -1239,7 +1312,9 @@ export function createMobSimulation(
   /** A monster the leader's floor has and this copy lacks (a Bloated Slime's slimelets). */
   const adopt = (id: number, kindId: MobKindId, cx: number, cz: number, room: number, elite: boolean): MobAgent => {
     const m = spawn(kindId, cx, cz, room, elite);
+    mobById.delete(m.id);
     m.id = id;
+    mobById.set(id, m);
     nextId = Math.max(nextId, id + 1);
     return m;
   };

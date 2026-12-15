@@ -7,9 +7,10 @@
 //
 // When the authority leaves the floor (back up to town, out through a portal, or offline), the next
 // one in the party takes over the monsters from his copy, as they stand.
-import type { Grid } from "../items";
-import type { MobKindId } from "../monsters/kinds";
+import { ITEM_DEFS, type Grid } from "../items";
+import { KINDS, type MobKindId } from "../monsters/kinds";
 import type { createMobSimulation, MobAgent } from "../mobSim";
+import { sanitizeItem } from "../stats";
 import { mp, type RunStatus, type RunView } from "./mp";
 
 type Sim = ReturnType<typeof createMobSimulation>;
@@ -89,6 +90,113 @@ const HURT_TTL_MS = 1500;
 const NEAR_M = 34;
 
 const r2 = (v: number) => Math.round(v * 100);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const numOr = (v: unknown, d: number, lo: number, hi: number): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d;
+};
+const intOr = (v: unknown, d: number, lo: number, hi: number): number => Math.floor(numOr(v, d, lo, hi));
+const HOWS = ["blade", "lunge", "arrow", "bolt", "acid"] as const;
+type How = (typeof HOWS)[number];
+const isHow = (v: unknown): v is How => typeof v === "string" && (HOWS as readonly string[]).indexOf(v) >= 0;
+
+function cleanGrid(raw: unknown): Grid | null {
+  if (!raw || typeof raw !== "object") return null;
+  const g = raw as Partial<Grid>;
+  if (!isNum(g.w) || !isNum(g.h) || !Number.isInteger(g.w) || !Number.isInteger(g.h) || g.w < 1 || g.h < 1 || g.w > 32 || g.h > 32) return null;
+  if (!Array.isArray(g.items) || g.items.length > 64) return null;
+  const items: Grid["items"] = [];
+  const uids = new Set<string>();
+  const used: boolean[] = [];
+  for (let i = 0; i < g.w * g.h; i++) used.push(false);
+  for (const p of g.items) {
+    if (!p || typeof p !== "object") continue;
+    const placed = p as Partial<Grid["items"][number]>;
+    const item = sanitizeItem(placed.item);
+    if (!item || uids.has(item.uid)) continue;
+    const x = intOr(placed.x, -1, -1, 31);
+    const y = intOr(placed.y, -1, -1, 31);
+    const d = ITEM_DEFS[item.id];
+    if (x < 0 || y < 0 || x + d.w > g.w || y + d.h > g.h) continue;
+    let clash = false;
+    for (let yy = y; yy < y + d.h && !clash; yy++) for (let xx = x; xx < x + d.w; xx++) if (used[yy * g.w + xx]) clash = true;
+    if (clash) continue;
+    for (let yy = y; yy < y + d.h; yy++) for (let xx = x; xx < x + d.w; xx++) used[yy * g.w + xx] = true;
+    uids.add(item.uid);
+    items.push({ item, x, y });
+  }
+  return { w: g.w, h: g.h, items };
+}
+
+const isId = (v: unknown): v is number => isNum(v) && Number.isInteger(v) && v >= 0 && v <= 1_000_000;
+
+const isMobSnap = (v: unknown): v is MobSnap => {
+  const s = v as Partial<MobSnap>;
+  if (!s || typeof s !== "object") return false;
+  if (!Array.isArray(s.m) || !Array.isArray(s.n) || !Array.isArray(s.pr) || !Array.isArray(s.pu)) return false;
+  if (s.m.length > 512 || s.n.length > 128 || s.pr.length > 256 || s.pu.length > 256) return false;
+  if (!s.m.every((r) => Array.isArray(r) && r.length >= 9 && isId(r[0]) && r.slice(1, 9).every(isNum))) return false;
+  if (
+    !s.n.every(
+      (r) =>
+        Array.isArray(r) &&
+        r.length >= 4 &&
+        isId(r[0]) &&
+        typeof r[1] === "string" &&
+        Object.prototype.hasOwnProperty.call(KINDS, r[1]) &&
+        isNum(r[2]) &&
+        (r[3] === 0 || r[3] === 1)
+    )
+  )
+    return false;
+  if (
+    !s.pr.every(
+      (r) =>
+        Array.isArray(r) &&
+        r.length >= 10 &&
+        isId(r[0]) &&
+        r.slice(1, 7).every(isNum) &&
+        (r[7] === 0 || r[7] === 1) &&
+        (r[8] === 0 || r[8] === 1) &&
+        isNum(r[9])
+    )
+  )
+    return false;
+  return s.pu.every((r) => Array.isArray(r) && r.length >= 6 && r.slice(0, 6).every(isNum));
+};
+
+function cleanHit(m: Record<string, unknown>): HitIn | null {
+  if (!isNum(m.id) || !isNum(m.dx) || !isNum(m.dz) || !isNum(m.dmg)) return null;
+  return { id: Math.floor(m.id), dx: numOr(m.dx, 0, -1, 1), dz: numOr(m.dz, 0, -1, 1), dmg: numOr(m.dmg, 0, 0, 1000) };
+}
+
+function cleanShot(m: Record<string, unknown>): ShotIn | null {
+  if (!isNum(m.x) || !isNum(m.y) || !isNum(m.z) || !isNum(m.vx) || !isNum(m.vy) || !isNum(m.vz) || !isNum(m.dmg)) return null;
+  const s: ShotIn = {
+    x: numOr(m.x, 0, -10000, 10000),
+    y: numOr(m.y, 0, -10000, 10000),
+    z: numOr(m.z, 0, -10000, 10000),
+    vx: numOr(m.vx, 0, -1000, 1000),
+    vy: numOr(m.vy, 0, -1000, 1000),
+    vz: numOr(m.vz, 0, -1000, 1000),
+    dmg: numOr(m.dmg, 0, 0, 1000),
+  };
+  if (isNum(m.hb)) s.hb = Math.max(1, Math.min(3, m.hb));
+  return s;
+}
+
+function cleanHurt(m: Record<string, unknown>): HurtIn | null {
+  if (!isNum(m.mob) || !isNum(m.dmg) || !isNum(m.fx) || !isNum(m.fz) || !isHow(m.how)) return null;
+  return {
+    mob: Math.floor(m.mob),
+    dmg: numOr(m.dmg, 0, 0, 1000),
+    fx: numOr(m.fx, 0, -10000, 10000),
+    fz: numOr(m.fz, 0, -10000, 10000),
+    bl: !!m.bl,
+    how: m.how,
+    hd: !!m.hd,
+  };
+}
 
 export function createCoop(run: RunView) {
   const me = () => mp.state.me ?? "";
@@ -142,43 +250,83 @@ export function createCoop(run: RunView) {
       }
     }),
     mp.on("g", (m) => {
-      const from = String(m.from);
+      const from = typeof m.from === "string" ? m.from : "";
+      if (!from || from === me()) return;
       switch (m.k) {
         case "mobs":
-          if (from === authority && from !== me()) {
-            snaps.push(m as unknown as MobSnap);
+          if (from === authority && isMobSnap(m)) {
+            snaps.push(m);
             if (snaps.length > 4) snaps.shift();
           }
           return;
-        case "hit":
-          hits.push(m as unknown as HitIn);
+        case "hit": {
+          const h = cleanHit(m);
+          if (h) hits.push(h);
           return;
-        case "shot":
-          shots.push(m as unknown as ShotIn);
+        }
+        case "shot": {
+          const s = cleanShot(m);
+          if (s) shots.push(s);
           return;
+        }
         case "snare":
-          snares.push({ x: Number(m.x) || 0, y: Number(m.y) || 0, z: Number(m.z) || 0 });
+          if (isNum(m.x) && isNum(m.y) && isNum(m.z)) {
+            snares.push({
+              x: numOr(m.x, 0, -10000, 10000),
+              y: numOr(m.y, 0, -10000, 10000),
+              z: numOr(m.z, 0, -10000, 10000),
+            });
+          }
           return;
         case "hurt":
-          hurts.push({ ...(m as unknown as HurtIn), at: performance.now() });
+          if (from === authority) {
+            const h = cleanHurt(m);
+            if (h) hurts.push({ ...h, at: performance.now() });
+          }
           return;
         case "heal":
-          heals.push({ amount: Math.max(0, Math.min(200, Number(m.amount) || 0)), at: performance.now() });
+          heals.push({ amount: numOr(m.amount, 0, 0, 200), at: performance.now() });
           return;
         case "spellfx":
-          if (from !== me()) spellFx.push({ spell: String(m.spell), x: Number(m.x) || 0, y: Number(m.y) || 0, z: Number(m.z) || 0, from });
-          if (spellFx.length > 16) spellFx.shift();
+          if (isNum(m.x) && isNum(m.y) && isNum(m.z)) {
+            spellFx.push({
+              spell: String(m.spell ?? "").slice(0, 32),
+              x: numOr(m.x, 0, -10000, 10000),
+              y: numOr(m.y, 0, -10000, 10000),
+              z: numOr(m.z, 0, -10000, 10000),
+              from,
+            });
+            if (spellFx.length > 16) spellFx.shift();
+          }
           return;
         case "door":
-          doors.push(m as unknown as DoorIn);
+          if (isNum(m.i) && isNum(m.x) && isNum(m.z)) {
+            doors.push({
+              i: intOr(m.i, 0, 0, 255),
+              open: !!m.open,
+              x: numOr(m.x, 0, -10000, 10000),
+              z: numOr(m.z, 0, -10000, 10000),
+            });
+          }
           return;
         case "trap":
-          if (from !== me()) trapsIn.push({ i: Math.max(0, Math.floor(Number(m.i) || 0)), dir: Number(m.dir) < 0 ? -1 : 1 });
+          trapsIn.push({ i: intOr(m.i, 0, 0, 1000), dir: isNum(m.dir) && m.dir < 0 ? -1 : 1 });
           if (trapsIn.length > 16) trapsIn.shift();
           return;
-        case "pile":
-          pileSink?.(m as unknown as PileIn);
+        case "pile": {
+          if (typeof m.id !== "string" || !m.id.startsWith("pile-") || m.id.length > 80) return;
+          if (!isNum(m.x) || !isNum(m.y) || !isNum(m.z)) return;
+          const grid = cleanGrid(m.grid);
+          if (!grid) return;
+          pileSink?.({
+            id: m.id,
+            x: numOr(m.x, 0, -10000, 10000),
+            y: numOr(m.y, 0, -10000, 10000),
+            z: numOr(m.z, 0, -10000, 10000),
+            grid,
+          });
           return;
+        }
       }
     }),
   ];
@@ -218,46 +366,58 @@ export function createCoop(run: RunView) {
       if (byId.has(id)) continue;
       const row = s.m.find((r) => r[0] === id);
       if (!row) continue;
-      byId.set(id, sim.adopt(id, kind as MobKindId, row[1] / 100, row[2] / 100, room, !!elite));
+      byId.set(id, sim.adopt(id, kind as MobKindId, numOr(row[1], 0, -1e6, 1e6) / 100, numOr(row[2], 0, -1e6, 1e6) / 100, intOr(room, 0, 0, 999), !!elite));
     }
     const now = performance.now();
     for (const r of s.m) {
       const a = byId.get(r[0]);
       if (!a) continue;
       const [, cx, cz, yaw, hp, flags, swings, aim, lunge] = r;
-      a.net = { cx: cx / 100, cz: cz / 100, yaw: yaw / 100, seen: now };
-      const h = hp / 10;
+      const y = numOr(yaw, 0, -1e5, 1e5) / 100;
+      a.net = { cx: numOr(cx, 0, -1e6, 1e6) / 100, cz: numOr(cz, 0, -1e6, 1e6) / 100, yaw: y, seen: now };
+      const h = numOr(hp, 0, 0, 1e7) / 10;
       if (h < a.hp - 0.05) a.flinch = 0.22;
       a.hp = h;
-      a.hostile = !!(flags & 1);
-      const dead = !!(flags & 2);
+      const f = intOr(flags, 0, 0, 7);
+      a.hostile = !!(f & 1);
+      const dead = !!(f & 2);
       if (dead && !a.dead) {
         a.dead = true;
         a.deadT = 0;
-        a.yaw = yaw / 100;
+        a.yaw = y;
       } else if (!dead && a.dead) a.dead = false;
-      a.blockT = flags & 4 ? 0.3 : Math.min(a.blockT, 0);
-      if (swings > a.swings) a.attack = true;
-      a.swings = swings;
-      a.aimT = aim / 100;
-      a.lungeT = lunge / 100;
+      a.blockT = f & 4 ? 0.3 : Math.min(a.blockT, 0);
+      const sw = Math.max(0, Math.floor(numOr(swings, a.swings, 0, 1e9)));
+      if (sw > a.swings) a.attack = true;
+      a.swings = sw;
+      a.aimT = numOr(aim, 0, -1e5, 1e5) / 100;
+      a.lungeT = numOr(lunge, 0, -1e5, 1e5) / 100;
     }
     // Projectiles and puddles: the authority's, as they are.
     const old = new Map(sim.projectiles.map((p) => [p.id, p]));
     sim.projectiles.length = 0;
     for (const [id, x, y, z, vx, vy, vz, kind, stuck, from] of s.pr) {
       const p = old.get(id) ?? { id, kind: kind ? "bolt" : "arrow", x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, damage: 0, from, life: 3, stuck: false, dead: false };
-      p.x = x / 100;
-      p.y = y / 100;
-      p.z = z / 100;
-      p.vx = vx / 10;
-      p.vy = vy / 10;
-      p.vz = vz / 10;
+      p.x = numOr(x, 0, -1e6, 1e6) / 100;
+      p.y = numOr(y, 0, -1e6, 1e6) / 100;
+      p.z = numOr(z, 0, -1e6, 1e6) / 100;
+      p.vx = numOr(vx, 0, -1e5, 1e5) / 10;
+      p.vy = numOr(vy, 0, -1e5, 1e5) / 10;
+      p.vz = numOr(vz, 0, -1e5, 1e5) / 10;
       p.stuck = !!stuck;
       sim.projectiles.push(p as (typeof sim.projectiles)[number]);
     }
     sim.puddles.length = 0;
-    for (const [x, y, z, r, t, life] of s.pu) sim.puddles.push({ x: x / 100, y: y / 100, z: z / 100, r: r / 100, t: t / 100, life: life / 100 });
+    for (const [x, y, z, r, t, life] of s.pu) {
+      sim.puddles.push({
+        x: numOr(x, 0, -1e6, 1e6) / 100,
+        y: numOr(y, 0, -1e6, 1e6) / 100,
+        z: numOr(z, 0, -1e6, 1e6) / 100,
+        r: numOr(r, 0, 0, 1e5) / 100,
+        t: numOr(t, 0, 0, 1e7) / 100,
+        life: numOr(life, 0, 0, 1e7) / 100,
+      });
+    }
   };
 
   return {

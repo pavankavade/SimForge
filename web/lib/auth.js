@@ -64,22 +64,23 @@ export async function sessionAccount(request, env) {
   return { id: row.id, username: row.username };
 }
 
+const plainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+
 /** A save as the game sends it, cleaned up, or null when it is not one. */
 export function parseSave(save) {
   const ok =
-    save &&
-    typeof save === "object" &&
+    plainObject(save) &&
     typeof save.name === "string" &&
     save.name.length <= 40 &&
     typeof save.updated === "number" &&
     Number.isFinite(save.updated) &&
-    save.inventory &&
-    typeof save.inventory === "object" &&
-    save.town &&
-    typeof save.town === "object";
+    plainObject(save.inventory) &&
+    plainObject(save.town);
   if (!ok) return null;
   const cls = typeof save.cls === "string" && save.cls.length <= 16 ? save.cls : null;
-  return { name: save.name, cls, inventory: save.inventory, town: save.town, updated: Math.round(save.updated) };
+  // A client clock far in the future must not lock out every later save on the server.
+  const updated = Math.max(0, Math.min(Date.now() + 5 * 60_000, Math.round(save.updated)));
+  return { name: save.name, cls, inventory: save.inventory, town: save.town, updated };
 }
 
 /**

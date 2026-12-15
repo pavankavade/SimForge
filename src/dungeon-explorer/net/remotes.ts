@@ -69,6 +69,43 @@ export interface RemoteContext {
 
 const lerpAngle = (a: number, b: number, t: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
+const poseNum = (v: unknown, lo: number, hi: number): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : null;
+
+/** A pose message from another player, keeping only finite, bounded fields (null when malformed). */
+function cleanPose(m: Record<string, unknown>): Pose | null {
+  const x = poseNum(m.x, -1e4, 1e4);
+  const y = poseNum(m.y, -1e4, 1e4);
+  const z = poseNum(m.z, -1e4, 1e4);
+  const f = poseNum(m.f, -1e3, 1e3);
+  const yw = poseNum(m.yw, -1e3, 1e3);
+  const p = poseNum(m.p, -10, 10);
+  const a = poseNum(m.a, -1e3, 1e3);
+  const sw = poseNum(m.sw, 0, 1e7);
+  const hp = poseNum(m.hp, 0, 1e6);
+  const mh = poseNum(m.mh, 0, 1e6);
+  if (x === null || y === null || z === null || f === null || yw === null || p === null || a === null || sw === null || hp === null || mh === null) return null;
+  return {
+    x,
+    y,
+    z,
+    f,
+    yw,
+    p,
+    a,
+    sw: Math.floor(sw),
+    b: m.b ? 1 : 0,
+    dr: m.dr ? 1 : 0,
+    dd: m.dd ? 1 : 0,
+    e: m.e ? 1 : 0,
+    hp,
+    mh,
+    pl: m.pl === "run" ? "run" : "town",
+    zn: m.zn === "out" ? "out" : "in",
+    ru: typeof m.ru === "string" ? m.ru.slice(0, 64) : "",
+  };
+}
+
 export function createRemotes(gl: THREE.WebGLRenderer, scene: THREE.Scene, layer: HTMLElement) {
   const avatars = new Map<string, Avatar>();
   const _v = new THREE.Vector3();
@@ -105,7 +142,7 @@ export function createRemotes(gl: THREE.WebGLRenderer, scene: THREE.Scene, layer
 
   /** Build (or rebuild for a new face) his body; armour changes only switch pieces. */
   const dress = (a: Avatar, look: Look | null) => {
-    if (!look) return;
+    if (!look || typeof look !== "object" || !look.spec || typeof look.spec !== "object" || !look.eq || typeof look.eq !== "object") return;
     const key = JSON.stringify(look.spec);
     if (key !== a.specKey && key !== a.building) {
       a.building = key;
@@ -139,8 +176,10 @@ export function createRemotes(gl: THREE.WebGLRenderer, scene: THREE.Scene, layer
   const offPose = mp.on("s", (m) => {
     const id = String(m.id);
     if (!mp.state.players.has(id)) return;
+    const p = cleanPose(m);
+    if (!p) return;
     const a = avatar(id);
-    a.buf.push({ at: performance.now(), p: m as unknown as Pose });
+    a.buf.push({ at: performance.now(), p });
     if (a.buf.length > 24) a.buf.splice(0, a.buf.length - 24);
   });
   const offGone = mp.on("gone", (m) => drop(String(m.id)));
@@ -181,7 +220,6 @@ export function createRemotes(gl: THREE.WebGLRenderer, scene: THREE.Scene, layer
           drop(a.id);
           continue;
         }
-        dress(a, info.look);
         const last = a.buf[a.buf.length - 1];
         const s = sample(a, now);
         // A player whose game is paused (his window hidden or covered) sends nothing: he stays where
@@ -189,18 +227,20 @@ export function createRemotes(gl: THREE.WebGLRenderer, scene: THREE.Scene, layer
         const here =
           !!s &&
           !!last &&
+          !info.offline &&
           info.place === ctx.place &&
           info.zone !== "lobby" &&
           last.p.pl === ctx.place &&
           (ctx.place === "town" ? last.p.zn === ctx.zone : last.p.ru === ctx.runId) &&
           !(ctx.place === "run" && last.p.e);
-        const pal = a.pal;
         if (!here || !s) {
           a.shown = null;
           a.plate.style.display = "none";
-          if (pal) pal.group.visible = false;
+          if (a.pal) a.pal.group.visible = false;
           continue;
         }
+        dress(a, info.look);
+        const pal = a.pal;
         const { p, next, t } = s;
         const x = p.x + (next.x - p.x) * t;
         const y = p.y + (next.y - p.y) * t;

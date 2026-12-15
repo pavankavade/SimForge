@@ -1144,8 +1144,10 @@ export function createTraps(scene: THREE.Scene, d: DungeonData, cellM: number, p
         t.fireT = 0;
         world?.onTrigger?.(index, 1);
       }
-      if (t.fire !== "idle") t.fireT += dt;
-      if (t.fire === "fuse" && t.fireT === dt && near) sounds?.fuse();
+      if (t.fire !== "idle") {
+        if (t.fire === "fuse" && t.fireT === 0 && near) sounds?.fuse();
+        t.fireT += dt;
+      }
       if (t.fire === "fuse" && t.fireT >= FLAME_FUSE) {
         t.fire = "burn";
         t.fireT = 0;

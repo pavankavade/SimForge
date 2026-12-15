@@ -7,6 +7,7 @@
 // name, op, ... } for `to`, and only between two players out of the dungeon).
 import { useSyncExternalStore } from "react";
 import { ITEM_DEFS, type ItemInst } from "../items";
+import { sanitizeItem } from "../stats";
 import { mp } from "./mp";
 
 export interface Offer {
@@ -53,22 +54,33 @@ export interface TradeBank {
 
 const empty = (): Offer => ({ items: [], gold: 0, rev: 0, ready: false, confirm: null });
 const ASK_MS = 30_000;
+const MAX_ITEMS = 40;
+const MAX_GOLD = 1_000_000_000;
+const MAX_REV = 1_000_000_000;
 
-/** Only real items with sane fields come in from the other side. */
+/** Only real items with sane fields come in from the other side (coins go through `gold`). */
 function cleanItems(x: unknown): ItemInst[] {
   if (!Array.isArray(x)) return [];
   const out: ItemInst[] = [];
-  for (const raw of x.slice(0, 40)) {
-    const it = raw as Partial<ItemInst>;
-    if (!it || typeof it.uid !== "string" || typeof it.id !== "string" || !ITEM_DEFS[it.id] || it.uid.length > 64) continue;
-    const q: ItemInst = { uid: it.uid, id: it.id };
-    if (typeof it.qty === "number" && it.qty > 0) q.qty = Math.floor(it.qty);
-    if (typeof it.rarity === "string") q.rarity = it.rarity;
-    if (Array.isArray(it.mods)) q.mods = it.mods.slice(0, 6) as ItemInst["mods"];
-    out.push(q);
+  const seen = new Set<string>();
+  for (const raw of x.slice(0, MAX_ITEMS)) {
+    const it = sanitizeItem(raw);
+    if (!it || seen.has(it.uid) || ITEM_DEFS[it.id].category === "coins") continue;
+    seen.add(it.uid);
+    out.push(it);
   }
   return out;
 }
+
+const goldOf = (v: unknown): number => {
+  const n = typeof v === "number" ? v : Number.NaN;
+  return Number.isFinite(n) ? Math.max(0, Math.min(MAX_GOLD, Math.floor(n))) : 0;
+};
+
+const revOf = (v: unknown): number | null => {
+  const n = typeof v === "number" ? v : Number.NaN;
+  return Number.isFinite(n) && Number.isInteger(n) && n >= 0 && n <= MAX_REV ? n : null;
+};
 
 class Trade {
   state: TradeState = { asks: [], pending: null, session: null };
@@ -76,16 +88,23 @@ class Trade {
   private subs = new Set<() => void>();
   private bank: TradeBank | null = null;
   private pendingTimer = 0;
+  private askTimer = 0;
 
   constructor() {
     mp.on("trade", (m) => this.receive(m));
     mp.on("gone", (m) => {
       const id = String(m.id);
       if (this.state.session?.with === id) this.end(`${this.state.session.name} went offline. The trade is off.`);
+      if (this.state.pending?.to === id) {
+        window.clearTimeout(this.pendingTimer);
+        this.state.pending = null;
+      }
       this.state.asks = this.state.asks.filter((a) => a.from !== id);
       this.changed();
     });
     mp.on("reset", () => {
+      window.clearTimeout(this.pendingTimer);
+      window.clearTimeout(this.askTimer);
       if (this.state.session) this.end("Lost the connection. The trade is off.");
       this.state = { asks: [], pending: null, session: null };
       this.changed();
@@ -151,7 +170,7 @@ class Trade {
   offer(items: ItemInst[], gold: number) {
     const s = this.state.session;
     if (!s || s.mine.ready) return;
-    const mine: Offer = { items: items.slice(0, 40), gold: Math.max(0, Math.floor(gold)), rev: s.mine.rev + 1, ready: false, confirm: null };
+    const mine: Offer = { items: cleanItems(items), gold: goldOf(gold), rev: Math.min(MAX_REV, s.mine.rev + 1), ready: false, confirm: null };
     this.state.session = { ...s, mine, theirs: { ...s.theirs, ready: false, confirm: null } };
     this.changed();
     this.send(s.with, "offer", { items: mine.items, gold: mine.gold, rev: mine.rev });
@@ -190,6 +209,7 @@ class Trade {
   private begin(withId: string, name: string) {
     window.clearTimeout(this.pendingTimer);
     this.state.pending = null;
+    this.state.asks = this.state.asks.filter((a) => a.from !== withId);
     this.state.session = { with: withId, name, mine: empty(), theirs: empty() };
     this.changed();
   }
@@ -203,6 +223,7 @@ class Trade {
   private tryCommit() {
     const s = this.state.session;
     if (!s || !s.mine.confirm || !s.theirs.confirm) return;
+    if (!s.mine.ready || !s.theirs.ready) return;
     const [ma, mb] = s.mine.confirm;
     const [ta, tb] = s.theirs.confirm;
     if (ma !== s.mine.rev || mb !== s.theirs.rev || ta !== s.theirs.rev || tb !== s.mine.rev) return;
@@ -211,14 +232,25 @@ class Trade {
       this.send(s.with, "cancel");
       return this.end("The trade could not be finished (your bag changed). Nothing changed hands.");
     }
-    bank.apply(s.mine.items, s.mine.gold, s.theirs.items, s.theirs.gold);
+    // Close the session before applying so a re-entrant message cannot commit it twice.
     const got = s.theirs.items.length + (s.theirs.gold > 0 ? 1 : 0);
-    this.end(got ? `Traded with ${s.name}.` : `Trade with ${s.name} done.`);
+    const why = got ? `Traded with ${s.name}.` : `Trade with ${s.name} done.`;
+    this.state.session = null;
+    this.changed();
+    try {
+      bank.apply(s.mine.items, s.mine.gold, s.theirs.items, s.theirs.gold);
+    } catch {
+      this.send(s.with, "cancel");
+      return this.notice("The trade could not be finished. Nothing changed hands.");
+    }
+    this.notice(why);
   }
 
   private receive(m: Record<string, unknown>) {
-    const from = String(m.from ?? "");
-    const name = String(m.name ?? mp.nameOf(from));
+    const from = typeof m.from === "string" ? m.from : "";
+    if (!from || from === mp.state.me) return;
+    const rawName = typeof m.name === "string" ? m.name.trim().slice(0, 24) : "";
+    const name = rawName || mp.nameOf(from);
     const s = this.state.session;
     switch (m.op) {
       case "ask":
@@ -226,7 +258,8 @@ class Trade {
         if (s) return this.send(from, "busy");
         this.state.asks = [...this.state.asks.filter((a) => a.from !== from), { from, name, at: Date.now() }].slice(-4);
         this.changed();
-        window.setTimeout(() => {
+        window.clearTimeout(this.askTimer);
+        this.askTimer = window.setTimeout(() => {
           const before = this.state.asks.length;
           this.state.asks = this.state.asks.filter((a) => Date.now() - a.at < ASK_MS);
           if (this.state.asks.length !== before) this.changed();
@@ -247,7 +280,9 @@ class Trade {
         return;
       case "offer": {
         if (!s || s.with !== from) return;
-        const theirs: Offer = { items: cleanItems(m.items), gold: Math.max(0, Math.floor(Number(m.gold) || 0)), rev: Number(m.rev) || 0, ready: false, confirm: null };
+        const rev = revOf(m.rev);
+        if (rev === null) return;
+        const theirs: Offer = { items: cleanItems(m.items), gold: goldOf(m.gold), rev, ready: false, confirm: null };
         this.state.session = { ...s, theirs, mine: { ...s.mine, ready: false, confirm: null } };
         this.changed();
         return;
@@ -255,7 +290,9 @@ class Trade {
       case "ready": {
         if (!s || s.with !== from) return;
         // Only a mark on the offers as they stand now counts.
-        if (Number(m.a) !== s.theirs.rev || Number(m.b) !== s.mine.rev) return;
+        const a = revOf(m.a);
+        const b = revOf(m.b);
+        if (a === null || b === null || a !== s.theirs.rev || b !== s.mine.rev) return;
         const on = !!m.on;
         this.state.session = { ...s, theirs: { ...s.theirs, ready: on, confirm: null }, mine: on ? s.mine : { ...s.mine, confirm: null } };
         this.changed();
@@ -263,7 +300,11 @@ class Trade {
       }
       case "confirm": {
         if (!s || s.with !== from) return;
-        this.state.session = { ...s, theirs: { ...s.theirs, confirm: [Number(m.a), Number(m.b)] } };
+        if (!s.mine.ready || !s.theirs.ready) return;
+        const a = revOf(m.a);
+        const b = revOf(m.b);
+        if (a === null || b === null) return;
+        this.state.session = { ...s, theirs: { ...s.theirs, confirm: [a, b] } };
         this.changed();
         this.tryCommit();
         return;
@@ -271,6 +312,7 @@ class Trade {
       case "cancel":
         if (s?.with === from) this.end(`${s.name} closed the trade.`);
         else if (this.state.pending?.to === from) {
+          window.clearTimeout(this.pendingTimer);
           this.state.pending = null;
           this.changed();
         }

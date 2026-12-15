@@ -519,13 +519,31 @@ export const placeItem = (g: Grid, item: ItemInst, x: number, y: number): Grid =
   items: g.items.filter((p) => p.item.uid !== item.uid).concat([{ item, x, y }]),
 });
 
-/** Tidy: tallest and biggest first, so what fits always fits. */
+/** Tidy: tallest and biggest first, so what fits always fits. Never drops an item that still fits. */
 export function sortGrid(g: Grid): Grid {
   const order = g.items
     .map((p) => p.item)
     .sort((a, b) => def(b.id).h - def(a.id).h || def(b.id).w * def(b.id).h - def(a.id).w * def(a.id).h);
   let out: Grid = emptyGrid(g.w, g.h);
-  for (const it of order) out = addItem(out, it) ?? out;
+  let allFit = true;
+  for (const it of order) {
+    const next = addItem(out, it);
+    if (!next) {
+      allFit = false;
+      break;
+    }
+    out = next;
+  }
+  if (allFit) return out;
+  // An item the packed order could not place: keep the original layout for anything that fits.
+  out = emptyGrid(g.w, g.h);
+  for (const p of g.items) {
+    if (fitsAt(out, p.item.id, p.x, p.y, p.item.uid)) out = placeItem(out, p.item, p.x, p.y);
+    else {
+      const next = addItem(out, p.item);
+      if (next) out = next;
+    }
+  }
   return out;
 }
 

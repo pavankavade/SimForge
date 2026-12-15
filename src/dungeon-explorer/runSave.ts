@@ -55,12 +55,26 @@ function write() {
   }
 }
 
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** The carried-in inventory has the shape `normalizeInventory` expects (a broken one is not resumed). */
+function looksLikeInventory(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const inv = v as Partial<PlayerInv>;
+  return !!inv.bag && typeof inv.bag === "object" && Array.isArray(inv.bag.items) && !!inv.equipped && typeof inv.equipped === "object" && !Array.isArray(inv.equipped);
+}
+
 function read(): RunSnapshot | null {
   try {
     const raw = window.localStorage.getItem(RUN_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw) as RunSnapshot;
-    if (!s || s.v !== 1 || typeof s.seed !== "number" || typeof s.endsAt !== "number" || !s.runStart) return null;
+    if (!s || s.v !== 1 || !finite(s.seed) || !finite(s.endsAt) || !finite(s.rooms) || !finite(s.life) || !looksLikeInventory(s.runStart)) return null;
+    if (typeof s.theme !== "string" || typeof s.dead !== "boolean") return null;
+    if (s.at !== null && s.at !== undefined) {
+      const at = s.at;
+      if (!at || typeof at !== "object" || !finite(at.x) || !finite(at.z) || !finite(at.yaw) || !finite(at.hp) || !Array.isArray(at.deadMobs) || !Array.isArray(at.containers) || !at.pileYs || typeof at.pileYs !== "object") return null;
+    } else s.at = null;
     return s;
   } catch {
     return null;

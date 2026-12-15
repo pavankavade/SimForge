@@ -121,11 +121,9 @@ const SKILLS: Partial<Record<ClassId, Skill[]>> = {
 
 export const perksOf = (cls: ClassId): Perk[] => PERKS[cls] ?? [];
 export const skillsOf = (cls: ClassId): Skill[] => SKILLS[cls] ?? [];
-export const skillById = (id: SkillId | null | undefined): Skill | null => {
-  if (!id) return null;
-  for (const k of Object.keys(SKILLS)) for (const s of SKILLS[k as ClassId] ?? []) if (s.id === id) return s;
-  return null;
-};
+const SKILL_BY_ID = new Map<SkillId, Skill>();
+for (const k of Object.keys(SKILLS)) for (const s of SKILLS[k as ClassId] ?? []) SKILL_BY_ID.set(s.id, s);
+export const skillById = (id: SkillId | null | undefined): Skill | null => (id ? SKILL_BY_ID.get(id) ?? null : null);
 
 /** What he has picked for a class. */
 export interface Loadout {

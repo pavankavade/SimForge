@@ -53,7 +53,7 @@ export async function onRequestPut({ params, env, request }) {
   const c = await check(params, env, request);
   if (c.error) return c.error;
   const text = await request.text();
-  if (text.length > MAX_BYTES) return json({ error: "save too large" }, 413);
+  if (new TextEncoder().encode(text).byteLength > MAX_BYTES) return json({ error: "save too large" }, 413);
   let raw;
   try {
     raw = JSON.parse(text);

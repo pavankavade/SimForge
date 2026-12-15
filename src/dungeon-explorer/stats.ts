@@ -3,7 +3,7 @@
 // levels; a character grows by what he wears. The magic stats (Will, Knowledge) are already here,
 // so spells only need to read them: magical power, magic resistance, casting speed and memory.
 // The curves are our own numbers (AGENTS.md §16).
-import { WORN_SLOTS, def, handOf, itemOf, rarityRank, type GearSlot, type ItemInst, type Rarity } from "./items";
+import { ITEM_DEFS, RARITIES, WORN_SLOTS, def, handOf, itemOf, rarityRank, type GearSlot, type ItemInst, type Rarity } from "./items";
 
 export const ATTRIBUTES = ["str", "vig", "agi", "dex", "wil", "kno", "res"] as const;
 export type AttributeId = (typeof ATTRIBUTES)[number];
@@ -110,6 +110,39 @@ export const takesMods = (id: string): boolean => {
   const d = def(id);
   return !!d.slot && (d.category === "armor" || d.category === "weapon" || d.category === "jewelry");
 };
+
+const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** An item from the network or another client with only known, well-shaped fields (null when it is not a real item). */
+export function sanitizeItem(raw: unknown): ItemInst | null {
+  if (!raw || typeof raw !== "object") return null;
+  const it = raw as Partial<ItemInst>;
+  if (typeof it.uid !== "string" || typeof it.id !== "string") return null;
+  const uid = it.uid.slice(0, 80);
+  if (!uid || it.id.length > 64 || !Object.prototype.hasOwnProperty.call(ITEM_DEFS, it.id)) return null;
+  const d = ITEM_DEFS[it.id];
+  const out: ItemInst = { uid, id: it.id };
+  if (isFiniteNum(it.qty) && it.qty > 0 && d.stack) out.qty = Math.max(1, Math.min(d.stack, Math.floor(it.qty)));
+  if (typeof it.rarity === "string" && (RARITIES as readonly string[]).indexOf(it.rarity) >= 0) {
+    const c = d.category;
+    if (c === "weapon" || c === "trophy" || c === "armor" || c === "jewelry") out.rarity = it.rarity as Rarity;
+  }
+  if (isFiniteNum(it.loaded) && it.loaded >= 0) out.loaded = Math.max(0, Math.min(99, Math.floor(it.loaded)));
+  if (takesMods(it.id) && Array.isArray(it.mods)) {
+    const mods: Array<[ModId, number]> = [];
+    const seen = new Set<string>();
+    for (const m of (it.mods as unknown[]).slice(0, MOD_COUNT.artifact)) {
+      if (!Array.isArray(m) || typeof m[0] !== "string" || !isFiniteNum(m[1]) || seen.has(m[0])) continue;
+      if (!Object.prototype.hasOwnProperty.call(MOD_INFO, m[0])) continue;
+      const id = m[0] as ModId;
+      const top = Math.ceil(MOD_INFO[id].range[1] * 2);
+      mods.push([id, Math.max(1, Math.min(top, Math.round(m[1])))]);
+      seen.add(id);
+    }
+    if (mods.length) out.mods = mods;
+  }
+  return out;
+}
 
 /**
  * The modifiers a piece rolls at `rarity`: distinct kinds from those that fit it, each a little

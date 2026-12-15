@@ -11,6 +11,7 @@ import type { ArmorEquipment, HumanSpec } from "../../artifacts/characters/palad
 /** The deployed hub (web/mp-worker, `npm run deploy:mp`). Empty: the live game plays alone. */
 export const MP_URL = "wss://simforge-game-mp.pavandev.workers.dev/ws";
 const LOCAL_PORT = 5397;
+const INVITE_TTL_MS = 60_000;
 
 export interface Look {
   spec: HumanSpec;
@@ -146,6 +147,7 @@ class Mp {
   private retry = 0;
   private retryTimer = 0;
   private pingTimer = 0;
+  private inviteTimer = 0;
   private offset = 0;
   private chatKey = 0;
   readonly url = hubUrl();
@@ -185,6 +187,17 @@ class Mp {
 
   private open() {
     if (!this.url || !this.hello) return;
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
+      try {
+        old.close();
+      } catch {
+        // already closing
+      }
+    }
     this.state.status = "connecting";
     this.changed();
     let ws: WebSocket;
@@ -196,11 +209,12 @@ class Mp {
     }
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.retry = 0;
-      if (this.hello) ws.send(JSON.stringify({ t: "hello", ...this.hello }));
+      if (this.hello && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "hello", ...this.hello }));
     };
     ws.onmessage = (e) => {
-      if (typeof e.data !== "string") return;
+      if (this.ws !== ws || typeof e.data !== "string") return;
       let m: Record<string, unknown>;
       try {
         m = JSON.parse(e.data);
@@ -217,6 +231,8 @@ class Mp {
   private lost() {
     this.ws = null;
     window.clearInterval(this.pingTimer);
+    window.clearTimeout(this.inviteTimer);
+    this.inviteTimer = 0;
     const was = this.state.status;
     this.state = { status: "offline", me: null, players: new Map(), party: null, invites: [], chat: this.state.chat };
     if (was === "online") this.note("sys", "Lost the connection to the other players. Reconnecting...");
@@ -224,7 +240,7 @@ class Mp {
     this.emit("reset", {});
     // Back off: 1, 2, 4 ... 30 s.
     window.clearTimeout(this.retryTimer);
-    this.retryTimer = window.setTimeout(() => this.open(), Math.min(30_000, 1000 * 2 ** this.retry++));
+    this.retryTimer = window.setTimeout(() => this.open(), Math.min(30_000, 1000 * 2 ** Math.min(this.retry++, 6)));
   }
 
   send(msg: Record<string, unknown>) {
@@ -236,14 +252,46 @@ class Mp {
     this.state.chat = [...this.state.chat.slice(-59), { key: ++this.chatKey, name, text, ch, at: Date.now() }];
   }
 
+  private pruneInvites() {
+    const now = Date.now();
+    const next = this.state.invites.filter((i) => now - i.at < INVITE_TTL_MS);
+    if (next.length !== this.state.invites.length) {
+      this.state.invites = next;
+      this.changed();
+    }
+  }
+
+  private scheduleInvitePrune() {
+    window.clearTimeout(this.inviteTimer);
+    this.inviteTimer = 0;
+    const list = this.state.invites;
+    if (!list.length) return;
+    let soonest = Infinity;
+    for (const i of list) soonest = Math.min(soonest, i.at + INVITE_TTL_MS);
+    this.inviteTimer = window.setTimeout(() => {
+      this.pruneInvites();
+      this.scheduleInvitePrune();
+    }, Math.max(50, soonest - Date.now() + 50));
+  }
+
   private receive(m: Record<string, unknown>) {
     const st = this.state;
     switch (m.t) {
       case "welcome": {
-        this.offset = Number(m.now) - Date.now();
+        const now = Number(m.now);
+        if (Number.isFinite(now)) this.offset = now - Date.now();
         st.status = "online";
-        st.me = String(m.id);
-        st.players = new Map((m.players as NetPlayer[]).map((p) => [p.id, p]));
+        st.me = typeof m.id === "string" ? m.id : null;
+        const players = new Map<string, NetPlayer>();
+        if (Array.isArray(m.players)) {
+          for (const raw of m.players) {
+            if (!raw || typeof raw !== "object") continue;
+            const p = raw as NetPlayer;
+            if (typeof p.id !== "string" || !p.id) continue;
+            players.set(p.id, p);
+          }
+        }
+        st.players = players;
         const n = st.players.size;
         this.note("sys", n ? `Connected. ${n} other ${n === 1 ? "player is" : "players are"} online.` : "Connected. Nobody else is online yet.");
         window.clearInterval(this.pingTimer);
@@ -252,12 +300,15 @@ class Mp {
         this.emit("welcome", m);
         return;
       }
-      case "pong":
+      case "pong": {
         // Keep the clock honest (half the round trip is lost; a party only needs a few tenths).
-        this.offset += (Number(m.now) - Date.now() - this.offset) * 0.3;
+        const now = Number(m.now);
+        if (Number.isFinite(now)) this.offset += (now - Date.now() - this.offset) * 0.3;
         return;
+      }
       case "join": {
         const p = m.p as NetPlayer;
+        if (!p || typeof p !== "object" || typeof p.id !== "string" || !p.id) return;
         if (p.id === st.me) return;
         const fresh = !st.players.has(p.id);
         st.players = new Map(st.players).set(p.id, p);
@@ -284,9 +335,9 @@ class Mp {
         if (!p) return;
         const q = { ...p };
         if (m.t === "look") {
-          q.look = (m.look as Look) ?? null;
-          q.cls = String(m.cls ?? q.cls);
-          q.name = String(m.name ?? q.name);
+          q.look = m.look && typeof m.look === "object" ? (m.look as Look) : null;
+          if (typeof m.cls === "string") q.cls = m.cls;
+          if (typeof m.name === "string") q.name = m.name;
         } else {
           q.place = m.place === "run" ? "run" : "town";
           q.zone = m.zone === "out" ? "out" : m.zone === "lobby" ? "lobby" : "in";
@@ -297,21 +348,33 @@ class Mp {
         return;
       }
       case "chat":
-        this.note(m.ch === "party" ? "party" : "all", String(m.text), String(m.name));
+        this.note(m.ch === "party" ? "party" : "all", String(m.text ?? "").slice(0, 300), String(m.name ?? "").slice(0, 64));
         this.changed();
         return;
       case "sys":
       case "err":
-        this.note(m.t, String(m.text));
+        this.note(m.t, String(m.text ?? "").slice(0, 500));
         this.changed();
         return;
-      case "invite":
-        st.invites = [...st.invites.filter((i) => i.from !== m.from), { from: String(m.from), name: String(m.name), at: Date.now() }];
+      case "invite": {
+        if (typeof m.from !== "string" || !m.from) return;
+        this.pruneInvites();
+        st.invites = [
+          ...st.invites.filter((i) => i.from !== m.from),
+          { from: m.from, name: typeof m.name === "string" ? m.name.slice(0, 24) : this.nameOf(m.from), at: Date.now() },
+        ].slice(-8);
         this.changed();
+        this.scheduleInvitePrune();
         return;
+      }
       case "party": {
-        st.party = (m.party as PartyView | null) ?? null;
-        if (st.party) st.invites = [];
+        const raw = m.party as PartyView | null;
+        st.party = raw && typeof raw === "object" && typeof raw.id === "string" && Array.isArray(raw.members) ? raw : null;
+        if (st.party) {
+          st.invites = [];
+          window.clearTimeout(this.inviteTimer);
+          this.inviteTimer = 0;
+        }
         this.changed();
         this.emit("party", m);
         return;
@@ -362,6 +425,7 @@ class Mp {
   answer(from: string, yes: boolean) {
     this.state.invites = this.state.invites.filter((i) => i.from !== from);
     this.changed();
+    this.scheduleInvitePrune();
     this.send({ t: yes ? "accept" : "decline", from });
   }
   leaveParty() {

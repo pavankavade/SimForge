@@ -4081,14 +4081,25 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
   const [chatOpen, setChatOpen] = useState(false);
   // The guild's quests (quests.ts): taken at the representative's desk, counted as he plays.
   const [quests, setQuests] = useState<QuestState>(loadQuests);
-  useEffect(() => saveQuests(quests), [quests]);
-  const handleQuestEvent = useCallback((e: QuestEvent) => {
-    setQuests((q) => {
-      const r = recordQuest(q, e);
-      if (r.finished.length) setToast(`Quest complete: ${r.finished.join(", ")}. See the guild representative for your reward.`);
-      return r.state;
-    });
+  const questsRef = useRef(quests);
+  questsRef.current = quests;
+  const applyQuests = useCallback((fn: (q: QuestState) => QuestState) => {
+    const next = fn(questsRef.current);
+    if (next === questsRef.current) return;
+    questsRef.current = next;
+    setQuests(next);
   }, []);
+  useEffect(() => saveQuests(quests), [quests]);
+  const handleQuestEvent = useCallback(
+    (e: QuestEvent) => {
+      const r = recordQuest(questsRef.current, e);
+      if (r.state === questsRef.current) return;
+      questsRef.current = r.state;
+      setQuests(r.state);
+      if (r.finished.length) setToast(`Quest complete: ${r.finished.join(", ")}. See the guild representative for your reward.`);
+    },
+    []
+  );
   // Into the ring: what it is (once each time he steps onto the sand).
   const inRing = hud.roomLabel === "The Arena (fighting ground)";
   const inFightZone = place === "dungeon" || inRing;
@@ -4150,24 +4161,50 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
   const cloud = useMemo(() => (token ? createCloudSync(profile.id, token) : null), [profile.id, token]);
   useEffect(() => () => cloud?.dispose(), [cloud]);
   const [cloudReady, setCloudReady] = useState(false);
+  const [cloudOffline, setCloudOffline] = useState(false);
   useEffect(() => {
     if (!token) return;
     let on = true;
-    fetchCloud(profile.id, token).then((c) => {
-      if (!on) return;
-      if (c && c.updated > profile.updated) {
-        profile.updated = c.updated;
-        profile.name = c.name || profile.name;
-        saveProfile(profile);
-        setInv(normalizeInventory(c.inventory));
-        setTownSave((t) => ({ rented: t.rented.map((_, i) => !!c.town.rented?.[i]), stash: t.stash.map((row, r) => row.map((g, k) => (c.town.stash?.[r]?.[k] ? migrateGrid(c.town.stash[r][k]).grid : g))) }));
-        setSpec((sp) => ({ ...sp, name: profile.name }));
-        if (c.cls && classById(c.cls).available) setHeroClass(c.cls);
-      }
-      setCloudReady(true);
-    });
+    let retryTimer = 0;
+    let retryDelay = 2000;
+    const load = () => {
+      fetchCloud(profile.id, token).then((res) => {
+        if (!on) return;
+        if (res.status === "error") {
+          // A transient failure: keep trying before letting this browser push anything up.
+          retryTimer = window.setTimeout(load, retryDelay);
+          retryDelay = Math.min(60_000, retryDelay * 2);
+          return;
+        }
+        if (res.status === "offline") {
+          setCloudOffline(true);
+          setCloudReady(true);
+          return;
+        }
+        if (res.status === "ok") {
+          const c = res.save;
+          if (c.updated >= profile.updated) {
+            profile.updated = c.updated;
+            profile.name = c.name || profile.name;
+            saveProfile(profile);
+            setInv(normalizeInventory(c.inventory));
+            const rented = Array.isArray(c.town.rented) ? c.town.rented : [];
+            const stash = Array.isArray(c.town.stash) ? c.town.stash : [];
+            setTownSave((t) => ({
+              rented: t.rented.map((_, i) => !!rented[i]),
+              stash: t.stash.map((row, r) => row.map((g, k) => (stash[r]?.[k]?.items ? migrateGrid(stash[r][k]).grid : g))),
+            }));
+            setSpec((sp) => ({ ...sp, name: profile.name }));
+            if (c.cls && classById(c.cls).available) setHeroClass(c.cls);
+          }
+        }
+        setCloudReady(true);
+      });
+    };
+    load();
     return () => {
       on = false;
+      window.clearTimeout(retryTimer);
     };
   }, [profile, token]);
   const syncedRef = useRef("");
@@ -4183,8 +4220,8 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
       profile.updated = Date.now();
       saveProfile(profile);
     }
-    cloud.push({ name, cls: heroClass, inventory: inv, town: townSave, updated: profile.updated });
-  }, [cloudReady, place, inv, townSave, spec.name, profile, cloud, heroClass]);
+    if (!cloudOffline) cloud.push({ name, cls: heroClass, inventory: inv, town: townSave, updated: profile.updated });
+  }, [cloudReady, cloudOffline, place, inv, townSave, spec.name, profile, cloud, heroClass]);
   const rentedRef = useRef(townSave.rented);
   rentedRef.current = townSave.rented;
   const roomDoorQueueRef = useRef(-1);
@@ -5019,11 +5056,12 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
 
   // The guild's quests, at the representative's desk or on the lobby's tab.
   const questActions = {
-    onAccept: (id: string) => setQuests((q) => acceptQuest(q, id)),
-    onAbandon: (id: string) => setQuests((q) => abandonQuest(q, id)),
+    onAccept: (id: string) => applyQuests((q) => acceptQuest(q, id)),
+    onAbandon: (id: string) => applyQuests((q) => abandonQuest(q, id)),
     onTurnIn: (id: string) => {
-      const r = turnInQuest(quests, id);
+      const r = turnInQuest(questsRef.current, id);
       if (!r.reward) return;
+      questsRef.current = r.state;
       setQuests(r.state);
       setInv((v) => ({ ...v, gold: v.gold + r.reward }));
       setToast(`The guild pays you ${r.reward} gold.`);

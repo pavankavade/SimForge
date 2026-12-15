@@ -32,7 +32,9 @@ const MAX_PARTY = 4;
 const GRACE_MS = 120_000;
 const INVITE_MS = 60_000;
 const CHAT_MAX = 200;
+const HELLO_MS = 15_000;
 const NAME_RE = /^[\p{L}\p{N} '._-]{1,24}$/u;
+const TRADE_OPS = new Set(["ask", "yes", "no", "busy", "offer", "ready", "confirm", "cancel"]);
 
 /** Where in town: the tavern ("in"), the square ("out") or the lobby's table ("lobby"). */
 const zoneOf = (z) => (z === "out" ? "out" : z === "lobby" ? "lobby" : "in");
@@ -75,6 +77,7 @@ export class Hub {
       id: rid(),
       sock,
       ready: false,
+      helloing: false,
       name: "",
       user: null,
       cls: "fighter",
@@ -85,15 +88,27 @@ export class Hub {
       pose: null,
       chatAt: 0,
       chatBurst: 0,
+      limits: {},
       invites: new Map(),
     };
     this.bySocket.set(sock, p);
+    p.helloTimer = setTimeout(() => {
+      if (this.bySocket.get(sock) !== p || p.ready) return;
+      try {
+        sock.close();
+      } catch {
+        // already closing
+      }
+      this.close(sock);
+    }, HELLO_MS);
+    if (typeof p.helloTimer?.unref === "function") p.helloTimer.unref();
   }
 
   close(sock) {
     const p = this.bySocket.get(sock);
     if (!p) return;
     this.bySocket.delete(sock);
+    clearTimeout(p.helloTimer);
     if (!p.ready || p.sock !== sock) return;
     p.sock = null;
     const party = p.party ? this.parties.get(p.party) : null;
@@ -123,6 +138,18 @@ export class Hub {
     this.broadcast({ t: "gone", id: p.id });
   }
 
+  /** A small per-player token bucket (messages of `kind`: rate a second, burst at once). */
+  allow(p, kind, rate, burst) {
+    const now = this.now();
+    const r = (p.limits ||= {});
+    const b = (r[kind] ||= { at: now, n: 0 });
+    b.n = Math.max(0, b.n - (Math.max(0, now - b.at) / 1000) * rate);
+    b.at = now;
+    if (b.n >= burst) return false;
+    b.n += 1;
+    return true;
+  }
+
   async message(sock, text) {
     const p = this.bySocket.get(sock);
     if (!p) return;
@@ -135,7 +162,14 @@ export class Hub {
     }
     if (!m || typeof m.t !== "string") return;
     if (!p.ready) {
-      if (m.t === "hello") await this.hello(p, m);
+      if (m.t === "hello" && !p.helloing) {
+        p.helloing = true;
+        try {
+          await this.hello(p, m);
+        } finally {
+          p.helloing = false;
+        }
+      }
       return;
     }
     switch (m.t) {
@@ -147,6 +181,7 @@ export class Hub {
         this.toPlace(p, m);
         return;
       case "g":
+        if (!this.allow(p, "g", 80, 160)) return;
         this.game(p, m);
         return;
       case "ping":
@@ -201,8 +236,9 @@ export class Hub {
         return;
       case "trade": {
         // Trades only pass between two players in town (or the lobby), never into a dive.
+        if (!this.allow(p, "trade", 10, 20)) return;
         const o = this.players.get(m.to);
-        if (!o || o === p || typeof m.op !== "string") return;
+        if (!o || o === p || typeof m.op !== "string" || !TRADE_OPS.has(m.op)) return;
         if (p.place !== "town" || o.place !== "town") {
           if (m.op === "ask") this.send(p, { t: "err", text: `${o.name} is in the dungeon. Trade when you are both in town.` });
           return;
@@ -214,10 +250,16 @@ export class Hub {
       }
       case "pvp": {
         // A blow in the arena (or word of a knockout back to the winner): only between two in town.
+        if (!this.allow(p, "pvp", 20, 40)) return;
         const o = this.players.get(m.to);
         if (!o || o === p || o.place !== "town" || p.place !== "town") return;
-        const dmg = Math.max(0, Math.min(200, Number(m.dmg) || 0));
-        this.send(o, { t: "pvp", from: p.id, dmg, dx: Number(m.dx) || 0, dz: Number(m.dz) || 0, ko: !!m.ko });
+        const dmgN = Number(m.dmg);
+        const dmg = Number.isFinite(dmgN) ? Math.max(0, Math.min(200, dmgN)) : 0;
+        const dir = (v) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+        };
+        this.send(o, { t: "pvp", from: p.id, dmg, dx: dir(m.dx), dz: dir(m.dz), ko: !!m.ko });
         return;
       }
     }
@@ -234,13 +276,17 @@ export class Hub {
     }
     // He may have gone while the account was being checked.
     if (!this.bySocket.has(p.sock)) return;
-    // The same character again (a reload, a reconnect): he takes his old place, party and all.
+    // The same character again (a reload, a reconnect): he takes his old place, party and all,
+    // but only within the same account (a signed-in character cannot be claimed anonymously).
     const key = clean(m.key, 64);
-    const old = key ? [...this.players.values()].find((o) => o.key === key) : null;
+    const taken = key ? [...this.players.values()].find((o) => o.key === key) : null;
+    const old = taken && taken.user === user ? taken : null;
     if (old) {
+      clearTimeout(p.helloTimer);
       if (old.sock && old.sock !== p.sock) {
         // A second socket for him (the old one not closed yet): the new one wins.
         this.bySocket.delete(old.sock);
+        clearTimeout(old.helloTimer);
         try {
           old.sock.close();
         } catch {
@@ -252,15 +298,16 @@ export class Hub {
       old.sock = p.sock;
       this.bySocket.set(p.sock, old);
       p = old;
-    } else p.key = key;
+    } else p.key = taken ? "" : key;
     const name = clean(m.name, 24);
     p.name = NAME_RE.test(name) ? name : `Wanderer ${p.id.slice(0, 3)}`;
     p.cls = clean(m.cls, 16) || "fighter";
-    p.look = m.look && typeof m.look === "object" ? m.look : null;
+    p.look = m.look && typeof m.look === "object" && !Array.isArray(m.look) ? m.look : null;
     p.zone = zoneOf(m.zone);
     p.place = m.place === "run" ? "run" : "town";
     p.user = user;
     p.ready = true;
+    clearTimeout(p.helloTimer);
     this.players.set(p.id, p);
     this.send(p, {
       t: "welcome",
@@ -502,6 +549,10 @@ export class Hub {
   start(p, m) {
     const party = p.party ? this.parties.get(p.party) : null;
     if (!party || party.leader !== p.id) return;
+    if (p.place !== "town") {
+      this.send(p, { t: "err", text: "Come back up to town first." });
+      return;
+    }
     if (party.run && Object.keys(party.run.status).some((id) => party.run.status[id] !== "out")) {
       this.send(p, { t: "err", text: "Your party is still in the dungeon." });
       return;
@@ -511,6 +562,10 @@ export class Hub {
     for (const id of party.members) {
       const o = this.players.get(id);
       if (o && o.place === "town") status[id] = "loading";
+    }
+    if (!Object.keys(status).length) {
+      this.send(p, { t: "err", text: "Nobody in your party is in town to go down." });
+      return;
     }
     party.run = {
       id: rid(),
@@ -617,7 +672,8 @@ export class Hub {
   game(p, m) {
     const party = p.party ? this.parties.get(p.party) : null;
     const run = party?.run;
-    if (!run || !run.status[p.id]) return;
+    const st = run?.status[p.id];
+    if (!run || (st !== "in" && st !== "dead")) return;
     m.from = p.id;
     const to = typeof m.to === "string" ? m.to : null;
     const text = JSON.stringify(m);

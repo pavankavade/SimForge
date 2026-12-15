@@ -12,18 +12,29 @@ const cache = new Map<string, Promise<THREE.Object3D>>();
 export function loadModel(path: string): Promise<THREE.Object3D> {
   let p = cache.get(path);
   if (!p) {
-    p = loader.loadAsync(`/assets/models/${path}.glb`).then((g) => {
-      g.scene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh) {
-          m.castShadow = true;
-          m.receiveShadow = true;
-          const mat = m.material as THREE.MeshStandardMaterial;
-          if (mat && "envMapIntensity" in mat) mat.envMapIntensity = 0.45;
-        }
+    const next = loader
+      .loadAsync(`/assets/models/${path}.glb`)
+      .then((g) => {
+        g.scene.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) {
+            m.castShadow = true;
+            m.receiveShadow = true;
+            // Clones share these geometries and materials with the cached source: anyone
+            // disposing a scene must leave them alone.
+            m.userData.sharedModel = true;
+            const mat = m.material as THREE.MeshStandardMaterial;
+            if (mat && "envMapIntensity" in mat) mat.envMapIntensity = 0.45;
+          }
+        });
+        return g.scene;
+      })
+      .catch((err: unknown) => {
+        // Do not cache the rejection: a later place (or a retry) should try the file again.
+        if (cache.get(path) === next) cache.delete(path);
+        throw err;
       });
-      return g.scene;
-    });
+    p = next;
     cache.set(path, p);
   }
   return p;

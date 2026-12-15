@@ -48,8 +48,21 @@ export function createAgentCollider(d: DungeonData, radius = AGENT_RADIUS): Agen
         P.x = nx + (dx / l) * radius;
         P.y = ny + (dy / l) * radius;
       } else {
-        const e = [P.x - x0, x1 - P.x, P.y - y0, y1 - P.y];
-        const m = e.indexOf(Math.min(...e));
+        const d0 = P.x - x0;
+        const d1 = x1 - P.x;
+        const d2 = P.y - y0;
+        const d3 = y1 - P.y;
+        let m = 0;
+        let mv = d0;
+        if (d1 < mv) {
+          mv = d1;
+          m = 1;
+        }
+        if (d2 < mv) {
+          mv = d2;
+          m = 2;
+        }
+        if (d3 < mv) m = 3;
         if (m === 0) P.x = x0 - radius;
         if (m === 1) P.x = x1 + radius;
         if (m === 2) P.y = y0 - radius;
@@ -63,23 +76,54 @@ export function createAgentCollider(d: DungeonData, radius = AGENT_RADIUS): Agen
     const my = cy + 0.5;
     const n = Math.SQRT1_2;
     const dist = (P.x - mx) * sx * n + (P.y - my) * sy * n;
-    const tri: Array<[number, number]> = [
-      [mx - sx * 0.5, my - sy * 0.5],
-      [mx + sx * 0.5, my - sy * 0.5],
-      [mx - sx * 0.5, my + sy * 0.5],
-    ];
+    const px = P.x;
+    const py = P.y;
     let bestQ = 1e9;
-    let bx = P.x;
-    let by = P.y;
-    for (let i = 0; i < 3; i++) {
-      const a = tri[i];
-      const b = tri[(i + 1) % 3];
-      const ex = b[0] - a[0];
-      const ey = b[1] - a[1];
-      const t = Math.max(0, Math.min(1, ((P.x - a[0]) * ex + (P.y - a[1]) * ey) / (ex * ex + ey * ey)));
-      const qx = a[0] + ex * t;
-      const qy = a[1] + ey * t;
-      const q = (P.x - qx) ** 2 + (P.y - qy) ** 2;
+    let bx = px;
+    let by = py;
+    // Closest point on each of the three edges of the cut triangle (no per-call arrays).
+    let t: number;
+    let qx: number;
+    let qy: number;
+    let q: number;
+    // Edge 1: horizontal from (mx - sx/2, my - sy/2) to (mx + sx/2, my - sy/2).
+    {
+      const ax = mx - sx * 0.5;
+      const ay = my - sy * 0.5;
+      t = Math.max(0, Math.min(1, (px - ax) / sx));
+      qx = ax + sx * t;
+      qy = ay;
+      q = (px - qx) ** 2 + (py - qy) ** 2;
+      if (q < bestQ) {
+        bestQ = q;
+        bx = qx;
+        by = qy;
+      }
+    }
+    // Edge 2: diagonal from (mx + sx/2, my - sy/2) to (mx - sx/2, my + sy/2).
+    {
+      const ax = mx + sx * 0.5;
+      const ay = my - sy * 0.5;
+      const ex = -sx;
+      const ey = sy;
+      t = Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) * 0.5));
+      qx = ax + ex * t;
+      qy = ay + ey * t;
+      q = (px - qx) ** 2 + (py - qy) ** 2;
+      if (q < bestQ) {
+        bestQ = q;
+        bx = qx;
+        by = qy;
+      }
+    }
+    // Edge 3: vertical from (mx - sx/2, my + sy/2) to (mx - sx/2, my - sy/2).
+    {
+      const ax = mx - sx * 0.5;
+      const ay = my + sy * 0.5;
+      t = Math.max(0, Math.min(1, (py - ay) / -sy));
+      qx = ax;
+      qy = ay - sy * t;
+      q = (px - qx) ** 2 + (py - qy) ** 2;
       if (q < bestQ) {
         bestQ = q;
         bx = qx;

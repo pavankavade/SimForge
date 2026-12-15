@@ -7,6 +7,7 @@ import { ARMOR_SLOTS, type ArmorEquipment, type Finishes } from "../artifacts/ch
 import type { ClassId } from "./classes";
 import {
   OLD_VALUE,
+  RARITIES,
   WEAPON_SLOTS,
   WEAR_SLOTS,
   WORN_SLOTS,
@@ -279,7 +280,76 @@ function withGrant(inv: PlayerInv): PlayerInv {
   return { ...inv, gold: Math.max(inv.gold, START_GOLD), granted: START_GOLD };
 }
 
-export const normalizeInventory = (inv: PlayerInv): PlayerInv => withSlots(withSets(withGrant(withBelt(inv))));
+const finiteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** One saved item, keeping only well-shaped fields (null when it is not an item). */
+function cleanItem(raw: unknown): ItemInst | null {
+  if (!raw || typeof raw !== "object") return null;
+  const it = raw as Partial<ItemInst>;
+  if (typeof it.uid !== "string" || typeof it.id !== "string" || !it.uid || !it.id) return null;
+  const out: ItemInst = { uid: it.uid.slice(0, 80), id: it.id.slice(0, 64) };
+  if (finiteNum(it.qty) && it.qty > 0) out.qty = Math.max(1, Math.floor(it.qty));
+  if (typeof it.rarity === "string" && (RARITIES as readonly string[]).indexOf(it.rarity) >= 0) out.rarity = it.rarity;
+  if (finiteNum(it.loaded) && it.loaded >= 0) out.loaded = Math.floor(it.loaded);
+  if (Array.isArray(it.mods)) {
+    const mods: Array<[string, number]> = [];
+    for (const m of it.mods.slice(0, 6)) {
+      if (Array.isArray(m) && typeof m[0] === "string" && finiteNum(m[1])) mods.push([m[0], m[1]]);
+    }
+    if (mods.length) out.mods = mods as ItemInst["mods"];
+  }
+  return out;
+}
+
+function cleanBag(raw: unknown): Grid {
+  let bag: Grid = emptyGrid(BAG_W, BAG_H);
+  const items = raw && typeof raw === "object" ? (raw as Partial<Grid>).items : undefined;
+  if (!Array.isArray(items)) return bag;
+  for (const p of items) {
+    if (!p || typeof p !== "object") continue;
+    const placed = p as Partial<Grid["items"][number]>;
+    const item = cleanItem(placed.item);
+    if (!item) continue;
+    const x = finiteNum(placed.x) ? Math.floor(placed.x) : -1;
+    const y = finiteNum(placed.y) ? Math.floor(placed.y) : -1;
+    if (x >= 0 && y >= 0 && x < BAG_W && y < BAG_H && fitsAt(bag, item.id, x, y, item.uid)) bag = placeItem(bag, item, x, y);
+    else {
+      const next = addItem(bag, item);
+      if (next) bag = next;
+    }
+  }
+  return bag;
+}
+
+function cleanEquipped(raw: unknown): PlayerInv["equipped"] {
+  const out: PlayerInv["equipped"] = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  const eq = raw as Record<string, unknown>;
+  for (const k of Object.keys(eq)) {
+    const it = cleanItem(eq[k]);
+    if (it) out[k as GearSlot] = it;
+  }
+  return out;
+}
+
+function sanitizeInventory(raw: unknown): Omit<PlayerInv, "belt"> & { belt?: Array<ItemInst | null> } {
+  const src = (raw && typeof raw === "object" ? raw : {}) as Partial<PlayerInv>;
+  let belt: Array<ItemInst | null> | undefined;
+  if (Array.isArray(src.belt) && src.belt.length === BELT_SLOTS) {
+    belt = src.belt.map((b) => (b ? cleanItem(b) : null));
+  }
+  const out: Omit<PlayerInv, "belt"> & { belt?: Array<ItemInst | null> } = {
+    gold: finiteNum(src.gold) ? Math.max(0, Math.floor(src.gold)) : 0,
+    equipped: cleanEquipped(src.equipped),
+    bag: cleanBag(src.bag),
+    belt,
+    granted: finiteNum(src.granted) ? Math.max(0, Math.floor(src.granted)) : undefined,
+    kits: Array.isArray(src.kits) ? src.kits.filter((k): k is string => typeof k === "string").slice(0, 16) : undefined,
+  };
+  return out;
+}
+
+export const normalizeInventory = (raw: PlayerInv): PlayerInv => withSlots(withSets(withGrant(withBelt(sanitizeInventory(raw)))));
 
 /**
  * A save from before the six armour slots: each old piece becomes the new one it matches, in its

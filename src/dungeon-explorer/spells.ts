@@ -76,10 +76,9 @@ const SPELLS: Partial<Record<ClassId, Spell[]>> = {
 };
 
 export const spellsOf = (cls: ClassId): Spell[] => SPELLS[cls] ?? [];
-export const spellById = (id: SpellId): Spell | null => {
-  for (const k of Object.keys(SPELLS)) for (const s of SPELLS[k as ClassId] ?? []) if (s.id === id) return s;
-  return null;
-};
+const SPELL_BY_ID = new Map<SpellId, Spell>();
+for (const k of Object.keys(SPELLS)) for (const s of SPELLS[k as ClassId] ?? []) SPELL_BY_ID.set(s.id, s);
+export const spellById = (id: SpellId): Spell | null => SPELL_BY_ID.get(id) ?? null;
 /** Memory the picked spells take. */
 export const memoryUsed = (ids: SpellId[]): number => ids.reduce((n, id) => n + (spellById(id)?.tier ?? 0), 0);
 

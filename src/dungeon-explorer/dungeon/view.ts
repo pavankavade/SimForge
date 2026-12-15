@@ -879,6 +879,7 @@ export function createDungeonView(
   });
 
   const G = makeGeometry();
+  const G_LIST = Object.keys(G).map((k) => G[k as keyof typeof G]);
   const DEFS: Record<string, [THREE.BufferGeometry, THREE.Material, number]> = {
     stand: [G.stand, M.iron, 0],
     standWax: [G.standWax, matWax, 0],
@@ -914,6 +915,7 @@ export function createDungeonView(
   let liquids: THREE.Mesh[] = [];
   let parts: THREE.Points | null = null;
   let fieldTex: THREE.DataTexture[] = [];
+  let masonryTex: THREE.DataTexture[] = [];
   const walkBg = new THREE.Color(0x040605);
 
   const POST = (() => {
@@ -1021,6 +1023,7 @@ export function createDungeonView(
       depthWrite: false,
     });
     return {
+      tri,
       qcam,
       sThresh: mk(thresh),
       sBlur: mk(blur),
@@ -1142,8 +1145,10 @@ export function createDungeonView(
       t.needsUpdate = true;
       return t;
     };
-    U.tStone.value = tex(stone.color, stone.size);
-    U.tStoneN.value = tex(stone.normal, stone.size);
+    for (const t of masonryTex) t.dispose();
+    masonryTex = [tex(stone.color, stone.size), tex(stone.normal, stone.size)];
+    U.tStone.value = masonryTex[0];
+    U.tStoneN.value = masonryTex[1];
   }
 
   function applyTheme(key: ThemeName) {
@@ -1173,11 +1178,26 @@ export function createDungeonView(
     for (const o of extraChildren) {
       group.remove(o);
       const mesh = o as THREE.Mesh;
-      if (mesh.geometry) mesh.geometry.dispose();
+      // The candle parts are shared base geometries; the rest belong to this floor.
+      if (mesh.geometry && G_LIST.indexOf(mesh.geometry) < 0) mesh.geometry.dispose();
     }
     extraChildren = [];
     for (const rl of roomLights) scene.remove(rl);
     roomLights = [];
+    for (const l of liquids) {
+      l.geometry.dispose();
+      group.remove(l);
+    }
+    liquids = [];
+    if (parts) {
+      parts.geometry.dispose();
+      group.remove(parts);
+      parts = null;
+    }
+    for (const t of fieldTex) t.dispose();
+    fieldTex = [];
+    U.uField.value = blank;
+    U.uFieldDir.value = blank;
     for (const slot of shadowLights) {
       slot.lamp = null;
       slot.leaving = false;
@@ -1493,13 +1513,39 @@ export function createDungeonView(
       scene.remove(group);
       scene.remove(hemi);
       scene.remove(carried);
-      for (const s of shadowLights) scene.remove(s.light);
+      for (const s of shadowLights) {
+        scene.remove(s.light);
+        s.light.dispose();
+      }
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.geometry && G_LIST.indexOf(mesh.geometry) < 0) mesh.geometry.dispose();
+      });
+      for (const g of G_LIST) g.dispose();
+      for (const k of Object.keys(M)) M[k as keyof typeof M].dispose();
+      matGlow.dispose();
+      matSkirt.dispose();
+      matWax.dispose();
+      matFlame.dispose();
+      matLiquid.dispose();
+      matPart.dispose();
+      haloMaterial.dispose();
+      POST.thresh.dispose();
+      POST.blur.dispose();
+      POST.fin.dispose();
+      POST.ao.dispose();
+      depthMaterial.dispose();
+      earlyZ.dispose();
+      POST.tri.dispose();
       POST.rtScene?.dispose();
       POST.rtA?.dispose();
       POST.rtB?.dispose();
       POST.rtAO?.dispose();
       POST.rtDepth?.dispose();
-      for (const t of fieldTex) t.dispose();
+      for (const t of masonryTex) t.dispose();
+      masonryTex = [];
+      blank.dispose();
+      glowTex.dispose();
     },
   };
 }

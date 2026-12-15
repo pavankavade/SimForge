@@ -92,12 +92,19 @@ export function planFloors(d: FloorDungeonLike): void {
   ];
   const key = new Float32Array(W * H).fill(Infinity);
 
+  const queue: number[] = [];
+  const queued = new Uint8Array(W * H);
   for (let c = 0; c < W * H; c++) {
     if (!passage(c)) continue;
+    const x = c % W;
+    const z = Math.floor(c / W);
     for (let k = 0; k < 4; k++) {
       const [dx, dy] = DIRS[k];
-      const n = c - dx - dy * W;
-      if (n < 0 || n >= W * H || roomId[n] < 0 || grid[n] !== 1) continue;
+      const nx = x - dx;
+      const nz = z - dy;
+      if (nx < 0 || nz < 0 || nx >= W || nz >= H) continue;
+      const n = nz * W + nx;
+      if (roomId[n] < 0 || grid[n] !== 1) continue;
       const level = d.rooms[roomId[n]].pit ? TIER : 0;
       const o = (level / RISER) * TREAD;
       if (o < key[c]) {
@@ -108,23 +115,36 @@ export function planFloors(d: FloorDungeonLike): void {
         sign[c] = dx || dy;
       }
     }
+    if (steps[c] >= 0) {
+      queued[c] = 1;
+      queue.push(c);
+    }
   }
 
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (let c = 0; c < W * H; c++) {
-      if (steps[c] < 0) continue;
-      for (const [dx, dy] of DIRS) {
-        const n = c + dx + dy * W;
-        if (!passage(n)) continue;
-        const next = off[c] + steps[c] + 1;
-        if (next < key[n] - 1e-4) {
-          key[n] = next;
-          steps[n] = steps[c] + 1;
-          off[n] = off[c];
-          axis[n] = dx ? 0 : 1;
-          sign[n] = dx || dy;
-          changed = true;
+  // Worklist relaxation: each passage cell's distance only drops a handful of times, so the whole
+  // corridor network settles in one pass over its cells instead of rescanning the full grid.
+  for (let head = 0; head < queue.length; head++) {
+    const c = queue[head];
+    queued[c] = 0;
+    const x = c % W;
+    const z = Math.floor(c / W);
+    const next = off[c] + steps[c] + 1;
+    for (let k = 0; k < 4; k++) {
+      const [dx, dy] = DIRS[k];
+      const nx = x + dx;
+      const nz = z + dy;
+      if (nx < 0 || nz < 0 || nx >= W || nz >= H) continue;
+      const n = nz * W + nx;
+      if (!passage(n)) continue;
+      if (next < key[n] - 1e-4) {
+        key[n] = next;
+        steps[n] = steps[c] + 1;
+        off[n] = off[c];
+        axis[n] = dx ? 0 : 1;
+        sign[n] = dx || dy;
+        if (!queued[n]) {
+          queued[n] = 1;
+          queue.push(n);
         }
       }
     }
@@ -136,15 +156,24 @@ export function planFloors(d: FloorDungeonLike): void {
     const list = [c];
     seen[c] = 1;
     for (let i = 0; i < list.length; i++) {
+      const x = list[i] % W;
+      const z = Math.floor(list[i] / W);
       for (const [dx, dy] of DIRS) {
-        const n = list[i] + dx + dy * W;
+        const nx = x + dx;
+        const nz = z + dy;
+        if (nx < 0 || nz < 0 || nx >= W || nz >= H) continue;
+        const n = nz * W + nx;
         if (passage(n) && !seen[n]) {
           seen[n] = 1;
           list.push(n);
         }
       }
     }
-    const lowest = Math.max(...list.map((q) => (off[q] / TREAD) * RISER));
+    let lowest = 0;
+    for (const q of list) {
+      const height = (off[q] / TREAD) * RISER;
+      if (height > lowest) lowest = height;
+    }
     const top = Math.max(
       lowest,
       [TIER, TIER * 2, TIER * 3, TIER * 4][Math.floor(hash(c, d.seed ?? 0) * 4)]

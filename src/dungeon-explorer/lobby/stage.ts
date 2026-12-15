@@ -398,7 +398,8 @@ export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions =
       for (const o of owned) o.dispose();
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh && m.geometry) m.geometry.dispose();
+        // Models from props3d share their source's geometry and material through the cache.
+        if (m.isMesh && m.geometry && !m.userData.sharedModel) m.geometry.dispose();
       });
       gl.dispose();
       gl.forceContextLoss();
