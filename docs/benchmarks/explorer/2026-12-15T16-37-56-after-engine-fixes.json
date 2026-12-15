@@ -1,0 +1,896 @@
+{
+  "label": "after-engine-fixes",
+  "date": "2026-12-15T16:37:56.926Z",
+  "url": "https://simforge-game.pages.dev/",
+  "commit": "f2bf74a",
+  "machine": {
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13400F",
+    "cores": 16,
+    "memGB": 32,
+    "platform": "win32 10.0.26300"
+  },
+  "scene": {
+    "seed": 1337,
+    "rooms": 8,
+    "theme": "verdant"
+  },
+  "window": {
+    "width": 1600,
+    "height": 900
+  },
+  "steps": [
+    {
+      "name": "idle",
+      "ms": 10000,
+      "keys": []
+    },
+    {
+      "name": "walkForward",
+      "ms": 8000,
+      "keys": [
+        "KeyW"
+      ]
+    },
+    {
+      "name": "walkBack",
+      "ms": 8000,
+      "keys": [
+        "KeyS"
+      ]
+    }
+  ],
+  "runs": {
+    "high": [
+      {
+        "playableMs": 29659,
+        "load": {
+          "ttfbMs": 35.8,
+          "domContentLoadedMs": 131.5,
+          "requests": 108,
+          "transferKB": 37187.83,
+          "jsKB": 605.7,
+          "glbKB": 11632.29
+        },
+        "warmup": {
+          "seconds": 5.03,
+          "rafFps": 36.57,
+          "frameMs": {
+            "p50": 20.8,
+            "p95": 41.6,
+            "p99": 431.9,
+            "max": 438.5
+          },
+          "jank": {
+            "over33ms": 49,
+            "over50ms": 3
+          },
+          "longTasks": {
+            "count": 3,
+            "totalMs": 1172
+          },
+          "game": {
+            "fps": 37.4,
+            "loopMs": 85.79,
+            "draws": 1130.6,
+            "ktris": 9113,
+            "lights": 7.8,
+            "shaders": 91
+          },
+          "heapMB": {
+            "start": 560.37,
+            "end": 612.8
+          }
+        },
+        "steps": {
+          "idle": {
+            "seconds": 10.05,
+            "rafFps": 48.55,
+            "frameMs": {
+              "p50": 20.5,
+              "p95": 40,
+              "p99": 42.3,
+              "max": 42.6
+            },
+            "jank": {
+              "over33ms": 97,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 48.48,
+              "loopMs": 19.83,
+              "draws": 1130.8,
+              "ktris": 9113,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 613.8,
+              "end": 622.89
+            }
+          },
+          "walkForward": {
+            "seconds": 8.05,
+            "rafFps": 34.79,
+            "frameMs": {
+              "p50": 31.1,
+              "p95": 46.1,
+              "p99": 62.6,
+              "max": 141.4
+            },
+            "jank": {
+              "over33ms": 38,
+              "over50ms": 3
+            },
+            "longTasks": {
+              "count": 2,
+              "totalMs": 183
+            },
+            "game": {
+              "fps": 34.81,
+              "loopMs": 28.4,
+              "draws": 2453.13,
+              "ktris": 10499.25,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 623.98,
+              "end": 635.85
+            }
+          },
+          "walkBack": {
+            "seconds": 8.05,
+            "rafFps": 40.88,
+            "frameMs": {
+              "p50": 24.1,
+              "p95": 46.1,
+              "p99": 47.6,
+              "max": 62.3
+            },
+            "jank": {
+              "over33ms": 78,
+              "over50ms": 1
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 40.13,
+              "loopMs": 25.09,
+              "draws": 1903.44,
+              "ktris": 10030.38,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 637.47,
+              "end": 610.18
+            }
+          }
+        },
+        "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "browser": "Chrome/158.0.8127.109"
+      },
+      {
+        "playableMs": 30217,
+        "load": {
+          "ttfbMs": 95.6,
+          "domContentLoadedMs": 172.6,
+          "requests": 108,
+          "transferKB": 37187.81,
+          "jsKB": 605.69,
+          "glbKB": 11632.29
+        },
+        "warmup": {
+          "seconds": 5.05,
+          "rafFps": 40.38,
+          "frameMs": {
+            "p50": 20.4,
+            "p95": 41.9,
+            "p99": 45.5,
+            "max": 452.9
+          },
+          "jank": {
+            "over33ms": 46,
+            "over50ms": 2
+          },
+          "longTasks": {
+            "count": 2,
+            "totalMs": 797
+          },
+          "game": {
+            "fps": 37.65,
+            "loopMs": 83.35,
+            "draws": 1131.6,
+            "ktris": 9113,
+            "lights": 9,
+            "shaders": 91
+          },
+          "heapMB": {
+            "start": 572.37,
+            "end": 620.86
+          }
+        },
+        "steps": {
+          "idle": {
+            "seconds": 10.06,
+            "rafFps": 48.93,
+            "frameMs": {
+              "p50": 20.2,
+              "p95": 40.3,
+              "p99": 42.1,
+              "max": 47.1
+            },
+            "jank": {
+              "over33ms": 96,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 49.1,
+              "loopMs": 19.61,
+              "draws": 1130.9,
+              "ktris": 9113,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 621.85,
+              "end": 612.9
+            }
+          },
+          "walkForward": {
+            "seconds": 8.05,
+            "rafFps": 34.43,
+            "frameMs": {
+              "p50": 31.1,
+              "p95": 46.6,
+              "p99": 64.5,
+              "max": 113.2
+            },
+            "jank": {
+              "over33ms": 39,
+              "over50ms": 6
+            },
+            "longTasks": {
+              "count": 2,
+              "totalMs": 164
+            },
+            "game": {
+              "fps": 34.63,
+              "loopMs": 28.59,
+              "draws": 2458.13,
+              "ktris": 10505.63,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 613.99,
+              "end": 619.6
+            }
+          },
+          "walkBack": {
+            "seconds": 8.05,
+            "rafFps": 40.48,
+            "frameMs": {
+              "p50": 22.2,
+              "p95": 42.6,
+              "p99": 47.9,
+              "max": 63.1
+            },
+            "jank": {
+              "over33ms": 54,
+              "over50ms": 2
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 39.81,
+              "loopMs": 25.34,
+              "draws": 1973.81,
+              "ktris": 10064.88,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 621.22,
+              "end": 624.32
+            }
+          }
+        },
+        "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "browser": "Chrome/158.0.8127.109"
+      },
+      {
+        "playableMs": 30671,
+        "load": {
+          "ttfbMs": 53.9,
+          "domContentLoadedMs": 112.2,
+          "requests": 108,
+          "transferKB": 37187.75,
+          "jsKB": 605.63,
+          "glbKB": 11632.29
+        },
+        "warmup": {
+          "seconds": 5.04,
+          "rafFps": 40.1,
+          "frameMs": {
+            "p50": 20.7,
+            "p95": 41.9,
+            "p99": 47.5,
+            "max": 438.8
+          },
+          "jank": {
+            "over33ms": 46,
+            "over50ms": 2
+          },
+          "longTasks": {
+            "count": 2,
+            "totalMs": 794
+          },
+          "game": {
+            "fps": 39.2,
+            "loopMs": 69.11,
+            "draws": 1130.4,
+            "ktris": 9113,
+            "lights": 8.4,
+            "shaders": 91
+          },
+          "heapMB": {
+            "start": 573.06,
+            "end": 623.23
+          }
+        },
+        "steps": {
+          "idle": {
+            "seconds": 10.05,
+            "rafFps": 48.57,
+            "frameMs": {
+              "p50": 20.3,
+              "p95": 40,
+              "p99": 42.1,
+              "max": 43.2
+            },
+            "jank": {
+              "over33ms": 100,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 48.6,
+              "loopMs": 19.78,
+              "draws": 1129.7,
+              "ktris": 9113,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 624.22,
+              "end": 616.62
+            }
+          },
+          "walkForward": {
+            "seconds": 8.07,
+            "rafFps": 35.19,
+            "frameMs": {
+              "p50": 31.1,
+              "p95": 41.6,
+              "p99": 63.9,
+              "max": 137.7
+            },
+            "jank": {
+              "over33ms": 32,
+              "over50ms": 5
+            },
+            "longTasks": {
+              "count": 2,
+              "totalMs": 155
+            },
+            "game": {
+              "fps": 35.41,
+              "loopMs": 27.61,
+              "draws": 2402.19,
+              "ktris": 10475.69,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 617.69,
+              "end": 602.81
+            }
+          },
+          "walkBack": {
+            "seconds": 8.04,
+            "rafFps": 41.79,
+            "frameMs": {
+              "p50": 21.6,
+              "p95": 42.2,
+              "p99": 47.3,
+              "max": 48.5
+            },
+            "jank": {
+              "over33ms": 63,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 41.31,
+              "loopMs": 24.29,
+              "draws": 1722.5,
+              "ktris": 9891,
+              "lights": 12,
+              "shaders": 91
+            },
+            "heapMB": {
+              "start": 604.39,
+              "end": 620.58
+            }
+          }
+        },
+        "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "browser": "Chrome/158.0.8127.109"
+      }
+    ],
+    "low": [
+      {
+        "playableMs": 24314,
+        "load": {
+          "ttfbMs": 66.2,
+          "domContentLoadedMs": 143.4,
+          "requests": 107,
+          "transferKB": 37187.4,
+          "jsKB": 605.57,
+          "glbKB": 11632.29
+        },
+        "warmup": {
+          "seconds": 5.01,
+          "rafFps": 60.25,
+          "frameMs": {
+            "p50": 7.3,
+            "p95": 25.3,
+            "p99": 400.8,
+            "max": 502.3
+          },
+          "jank": {
+            "over33ms": 5,
+            "over50ms": 5
+          },
+          "longTasks": {
+            "count": 5,
+            "totalMs": 2049
+          },
+          "game": {
+            "fps": 50.35,
+            "loopMs": 14.05,
+            "draws": 274.95,
+            "ktris": 1186,
+            "lights": 6,
+            "shaders": 78
+          },
+          "heapMB": {
+            "start": 514.32,
+            "end": 608.09
+          }
+        },
+        "steps": {
+          "idle": {
+            "seconds": 10.01,
+            "rafFps": 101.1,
+            "frameMs": {
+              "p50": 6.9,
+              "p95": 25.6,
+              "p99": 28.9,
+              "max": 32.4
+            },
+            "jank": {
+              "over33ms": 0,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 80.65,
+              "loopMs": 6.06,
+              "draws": 275.27,
+              "ktris": 1186,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 608.22,
+              "end": 611.42
+            }
+          },
+          "walkForward": {
+            "seconds": 8.01,
+            "rafFps": 97.9,
+            "frameMs": {
+              "p50": 8.2,
+              "p95": 25.4,
+              "p99": 30.4,
+              "max": 93.9
+            },
+            "jank": {
+              "over33ms": 1,
+              "over50ms": 1
+            },
+            "longTasks": {
+              "count": 1,
+              "totalMs": 93
+            },
+            "game": {
+              "fps": 82.06,
+              "loopMs": 7.08,
+              "draws": 340.44,
+              "ktris": 1350.72,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 586.48,
+              "end": 607.15
+            }
+          },
+          "walkBack": {
+            "seconds": 8.02,
+            "rafFps": 94.97,
+            "frameMs": {
+              "p50": 7.4,
+              "p95": 28.4,
+              "p99": 30,
+              "max": 32.2
+            },
+            "jank": {
+              "over33ms": 0,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 76.66,
+              "loopMs": 6.25,
+              "draws": 305.22,
+              "ktris": 1226.47,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 607.76,
+              "end": 605.78
+            }
+          }
+        },
+        "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "browser": "Chrome/158.0.8127.109"
+      },
+      {
+        "playableMs": 29571,
+        "load": {
+          "ttfbMs": 28.5,
+          "domContentLoadedMs": 1829.6,
+          "requests": 110,
+          "transferKB": 37188.37,
+          "jsKB": 605.66,
+          "glbKB": 11632.29
+        },
+        "warmup": {
+          "seconds": 5.01,
+          "rafFps": 83.22,
+          "frameMs": {
+            "p50": 7.3,
+            "p95": 25.1,
+            "p99": 32.3,
+            "max": 436.8
+          },
+          "jank": {
+            "over33ms": 2,
+            "over50ms": 2
+          },
+          "longTasks": {
+            "count": 2,
+            "totalMs": 835
+          },
+          "game": {
+            "fps": 67.3,
+            "loopMs": 7.1,
+            "draws": 274.6,
+            "ktris": 1186,
+            "lights": 6,
+            "shaders": 78
+          },
+          "heapMB": {
+            "start": 573.76,
+            "end": 612.76
+          }
+        },
+        "steps": {
+          "idle": {
+            "seconds": 10.01,
+            "rafFps": 103.84,
+            "frameMs": {
+              "p50": 6.9,
+              "p95": 20.7,
+              "p99": 27.9,
+              "max": 31.3
+            },
+            "jank": {
+              "over33ms": 0,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 82.35,
+              "loopMs": 6.13,
+              "draws": 274.8,
+              "ktris": 1186,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 613.23,
+              "end": 621.06
+            }
+          },
+          "walkForward": {
+            "seconds": 8.02,
+            "rafFps": 96.88,
+            "frameMs": {
+              "p50": 8.2,
+              "p95": 26.1,
+              "p99": 31.2,
+              "max": 62.6
+            },
+            "jank": {
+              "over33ms": 1,
+              "over50ms": 1
+            },
+            "longTasks": {
+              "count": 2,
+              "totalMs": 135
+            },
+            "game": {
+              "fps": 82,
+              "loopMs": 7.29,
+              "draws": 345.19,
+              "ktris": 1355.38,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 621.44,
+              "end": 620.06
+            }
+          },
+          "walkBack": {
+            "seconds": 8.02,
+            "rafFps": 97.46,
+            "frameMs": {
+              "p50": 7.7,
+              "p95": 27.4,
+              "p99": 30,
+              "max": 33
+            },
+            "jank": {
+              "over33ms": 0,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 79.56,
+              "loopMs": 6.59,
+              "draws": 313.19,
+              "ktris": 1227.25,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 620.66,
+              "end": 605.98
+            }
+          }
+        },
+        "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "browser": "Chrome/158.0.8127.109"
+      },
+      {
+        "playableMs": 30694,
+        "load": {
+          "ttfbMs": 54.7,
+          "domContentLoadedMs": 401.3,
+          "requests": 109,
+          "transferKB": 37188.15,
+          "jsKB": 605.73,
+          "glbKB": 11632.29
+        },
+        "warmup": {
+          "seconds": 5.02,
+          "rafFps": 82.25,
+          "frameMs": {
+            "p50": 7.1,
+            "p95": 24.9,
+            "p99": 30.2,
+            "max": 507
+          },
+          "jank": {
+            "over33ms": 2,
+            "over50ms": 2
+          },
+          "longTasks": {
+            "count": 2,
+            "totalMs": 992
+          },
+          "game": {
+            "fps": 62.45,
+            "loopMs": 52.28,
+            "draws": 274.8,
+            "ktris": 1186,
+            "lights": 4.5,
+            "shaders": 78
+          },
+          "heapMB": {
+            "start": 601.24,
+            "end": 608.28
+          }
+        },
+        "steps": {
+          "idle": {
+            "seconds": 10.01,
+            "rafFps": 102.11,
+            "frameMs": {
+              "p50": 6.9,
+              "p95": 21.3,
+              "p99": 30.9,
+              "max": 32.5
+            },
+            "jank": {
+              "over33ms": 0,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 81.15,
+              "loopMs": 6.06,
+              "draws": 275.25,
+              "ktris": 1186,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 608.74,
+              "end": 613.73
+            }
+          },
+          "walkForward": {
+            "seconds": 8.01,
+            "rafFps": 97,
+            "frameMs": {
+              "p50": 8.2,
+              "p95": 25.7,
+              "p99": 30.6,
+              "max": 107.3
+            },
+            "jank": {
+              "over33ms": 1,
+              "over50ms": 1
+            },
+            "longTasks": {
+              "count": 2,
+              "totalMs": 159
+            },
+            "game": {
+              "fps": 82.19,
+              "loopMs": 7.34,
+              "draws": 344.44,
+              "ktris": 1354.81,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 614.37,
+              "end": 611.48
+            }
+          },
+          "walkBack": {
+            "seconds": 8.03,
+            "rafFps": 98.53,
+            "frameMs": {
+              "p50": 7.7,
+              "p95": 25.3,
+              "p99": 31.3,
+              "max": 33.1
+            },
+            "jank": {
+              "over33ms": 0,
+              "over50ms": 0
+            },
+            "longTasks": {
+              "count": 0,
+              "totalMs": 0
+            },
+            "game": {
+              "fps": 81.44,
+              "loopMs": 6.64,
+              "draws": 311.5,
+              "ktris": 1227.31,
+              "lights": 6,
+              "shaders": 78
+            },
+            "heapMB": {
+              "start": 612.09,
+              "end": 625.58
+            }
+          }
+        },
+        "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "browser": "Chrome/158.0.8127.109"
+      }
+    ]
+  },
+  "summary": {
+    "high": {
+      "playableMs": 30217,
+      "transferKB": 37187.81,
+      "warmupFps": 37.65,
+      "warmupLongTaskMs": 797,
+      "idleFps": 48.6,
+      "idleLoopMs": 19.78,
+      "walkFps": 34.81,
+      "walkLoopMs": 28.4,
+      "frameP95Ms": 42.6,
+      "frameP99Ms": 47.6,
+      "jankOver33": 63,
+      "longTaskMs": 0,
+      "draws": 1903.44,
+      "ktris": 10030.38,
+      "heapEndMB": 620.58
+    },
+    "low": {
+      "playableMs": 29571,
+      "transferKB": 37188.15,
+      "warmupFps": 62.45,
+      "warmupLongTaskMs": 992,
+      "idleFps": 81.15,
+      "idleLoopMs": 6.06,
+      "walkFps": 82.06,
+      "walkLoopMs": 7.29,
+      "frameP95Ms": 25.6,
+      "frameP99Ms": 30,
+      "jankOver33": 0,
+      "longTaskMs": 0,
+      "draws": 311.5,
+      "ktris": 1227.25,
+      "heapEndMB": 605.98
+    }
+  },
+  "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "browser": "Chrome/158.0.8127.109"
+}
