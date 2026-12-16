@@ -820,6 +820,20 @@ export function createArenaSimulation(solid: (x: number, y: number, z: number) =
           if (p.dead || p.stuck) break;
         }
         if (p.from !== 0) {
+          // A monster's arrow or bolt can strike another monster in its path (friendly fire).
+          for (const m of mobs) {
+            if (m.dead || m.id === p.from) continue;
+            const hy = Math.max(m.wy + 0.1, Math.min(m.wy + m.height, p.y));
+            if (Math.hypot(p.x - m.wx, p.y - hy, p.z - m.wz) < m.radius + 0.06) {
+              const sp = Math.hypot(p.vx, p.vz) || 1;
+              const before = m.hp;
+              const result = hit(m.id, p.vx / sp, p.vz / sp, p.damage);
+              if (result) events.push({ type: "struck", mob: m, result, head: false, dealt: before - m.hp, mine: false, friendly: true });
+              p.dead = true;
+              break;
+            }
+          }
+          if (p.dead) break;
           for (let w = 0; w < party.length; w++) {
             const f = party[w];
             if (f.dead || !inArena(f.wx, f.wz)) continue;
@@ -863,6 +877,7 @@ export function createArenaSimulation(solid: (x: number, y: number, z: number) =
   };
 
   const acidTick: number[] = [];
+  const acidMobTick = new Map<number, number>();
   const stepPuddles = (dt: number, party: PlayerView[]) => {
     for (const p of puddles) p.t += dt;
     for (let i = puddles.length - 1; i >= 0; i--) if (puddles[i].t > puddles[i].life) puddles.splice(i, 1);
@@ -876,6 +891,23 @@ export function createArenaSimulation(solid: (x: number, y: number, z: number) =
           acidTick[w] = 0.5;
           const owner = mobs.find((m) => m.kind.id === "acidSlime") ?? mobs[0];
           if (owner) events.push({ type: "hit", mob: owner, damage: PUDDLE_BURN * 0.5, fromX: p.x, fromZ: p.z, blockable: false, how: "acid", who: w });
+          break;
+        }
+      }
+    }
+    // Acid pools burn other monsters standing in them too (acid slimes are inured to their own).
+    for (const m of mobs) {
+      if (m.dead || m.kind.id === "acidSlime") continue;
+      const left = (acidMobTick.get(m.id) ?? 0) - dt;
+      acidMobTick.set(m.id, left);
+      if (left > 0) continue;
+      for (const p of puddles) {
+        const fresh = Math.min(1, (p.life - p.t) / 1.5);
+        if (fresh > 0.2 && Math.hypot(p.x - m.wx, p.z - m.wz) < p.r && Math.abs(p.y - m.wy) < 0.6) {
+          acidMobTick.set(m.id, 0.5);
+          const before = m.hp;
+          const result = hit(m.id, 0, 0, PUDDLE_BURN * 0.5, true);
+          if (result) events.push({ type: "struck", mob: m, result, head: false, dealt: before - m.hp, mine: false, friendly: true });
           break;
         }
       }
@@ -1042,8 +1074,30 @@ export function createArenaSimulation(solid: (x: number, y: number, z: number) =
         const fz = Math.cos(m.yaw);
         const pace = (m.lungeT > LUNGE_S * 0.35 ? 2.4 : 0.4) * m.scale ** 0.5;
         moveToward(m, i, m.wx + fx, m.wz + fz, pace, dt);
-        if (before > LUNGE_S * 0.45 && m.lungeT <= LUNGE_S * 0.45 && distM < m.kind.reach + m.radius + 0.45) {
-          events.push({ type: "hit", mob: m, damage: m.stats.damage, fromX: m.wx, fromZ: m.wz, blockable: true, how: "lunge", who: m.target });
+        if (before > LUNGE_S * 0.45 && m.lungeT <= LUNGE_S * 0.45) {
+          const lungeReach = m.kind.reach + m.radius + 0.45;
+          // Friendly fire: another monster caught in the lunge takes the blow instead of the fighter.
+          let victim: MobAgent | null = null;
+          let bestD = Infinity;
+          for (const o of mobs) {
+            if (o === m || o.dead) continue;
+            const ox = o.wx - m.wx;
+            const oz = o.wz - m.wz;
+            const d = Math.hypot(ox, oz);
+            if (d > lungeReach + o.radius) continue;
+            if (d > 0.05 && (ox * fx + oz * fz) / d < 0.35) continue;
+            if (d < bestD) {
+              bestD = d;
+              victim = o;
+            }
+          }
+          if (victim) {
+            const hpBefore = victim.hp;
+            const result = hit(victim.id, fx, fz, m.stats.damage);
+            if (result) events.push({ type: "struck", mob: victim, result, head: false, dealt: hpBefore - victim.hp, mine: false, friendly: true });
+          } else if (distM < lungeReach) {
+            events.push({ type: "hit", mob: m, damage: m.stats.damage, fromX: m.wx, fromZ: m.wz, blockable: true, how: "lunge", who: m.target });
+          }
         }
         if (m.lungeT <= 0) m.lungeT = 0;
         continue;

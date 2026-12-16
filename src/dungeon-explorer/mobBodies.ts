@@ -69,6 +69,8 @@ export interface MobBodyHooks {
   solid: (x: number, y: number, z: number) => boolean;
   /** A skeleton's cut reached the fighter. */
   onPlayerHit: (m: MobAgent, slot: { bounce: () => void }) => void;
+  /** A skeleton's cut (or a human's) reached another monster: friendly fire. */
+  onMobHit?: (attacker: MobAgent, targetId: number, dirX: number, dirZ: number) => void;
   onSwing: (m: MobAgent, swing: number) => void;
   onClang: () => void;
 }
@@ -212,8 +214,12 @@ export async function createMobBodies(
     slot.world = {
       targets: [target],
       solid: hooks.solid,
-      onHit: () => {
-        if (slot.mob) hooks.onPlayerHit(slot.mob, bounce);
+      onHit: (id, dirX, dirZ) => {
+        const attacker = slot.mob;
+        if (!attacker) return;
+        // Target 0 is the fighter; monster ids are 1 and up (so a blade can cut an ally).
+        if (id === 0) hooks.onPlayerHit(attacker, bounce);
+        else hooks.onMobHit?.(attacker, id, dirX, dirZ);
       },
       onSwing: (swing) => {
         if (slot.mob) hooks.onSwing(slot.mob, swing);
@@ -519,6 +525,17 @@ export async function createMobBodies(
         if (!m) {
           if (plate) plate.style.display = "none";
           continue;
+        }
+        if (s.kind !== "slime") {
+          // The blade tests the fighter (id 0) and the other monsters nearby (friendly fire).
+          const targets = s.world.targets ?? (s.world.targets = []);
+          targets.length = 0;
+          targets.push(target);
+          for (const o of mobs) {
+            if (o === m || o.dead) continue;
+            if (Math.hypot(o.wx - m.wx, o.wz - m.wz) > 3.2) continue;
+            targets.push({ id: o.id, x: o.wx, y: o.wy, z: o.wz, radius: o.radius + 0.04, height: o.height });
+          }
         }
         if (s.kind === "slime") s.b.update(dt, m, time);
         else if (far.has(s) && (frameNo + i) % 2 === 1) {

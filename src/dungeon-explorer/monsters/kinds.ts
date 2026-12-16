@@ -4,7 +4,7 @@
 // (slime, acid slime, and the Bloated Slime, which bursts into slimelets). Later floors add
 // families (goblins, orcs, ...) here: a kind, its numbers, its drops.
 import type { ArmorSlot } from "../../artifacts/characters/paladin";
-import { RARITY, bumpRarity, crystalId, def, rarityRank, rollsRarity, type Rarity } from "../items";
+import { ARMOR_IDS, JEWEL_IDS, RARITY, bumpRarity, crystalId, def, rarityRank, rollsRarity, type Rarity } from "../items";
 
 export type MobFamily = "skeleton" | "slime";
 
@@ -317,8 +317,6 @@ const TABLES: Record<MobKindId, Array<[string, number]>> = {
     ["signet", 2],
     ["coins", 3],
     ["skull", 1.4],
-    ["sword", 1.2],
-    ["shield", 1],
     ["potion", 1],
   ],
   slime: [
@@ -339,7 +337,6 @@ const TABLES: Record<MobKindId, Array<[string, number]>> = {
     ["coins", 3],
     ["ring", 1.6],
     ["acid_gland", 1],
-    ["sword", 0.6],
     ["potion", 1],
   ],
   slimelet: [
@@ -352,7 +349,125 @@ const PURSE: Record<Rarity, number> = { common: 8, uncommon: 18, rare: 36, epic:
 /** What a skeleton mini-boss's plate drops as. */
 const BOSS_WEARS = ["plate_armour", "plate_gauntlets", "plate_legs", "plate_boots", "great_helm"];
 
-/** What a monster of `kind` and `rarity` leaves: its crystal (usually), then two or three things. */
+// ---- Gear loot by monster rarity ------------------------------------------------------------
+
+/** What a weapon drop can be: a dead skeleton's own arms, or a slime's last meal. */
+const WEAPON_POOLS: Record<MobWeapon, string[]> = {
+  sword: ["sword", "shield", "flanged_mace", "rondel_dagger"],
+  bow: ["short_bow", "long_bow", "recurve_bow"],
+  staff: ["oak_staff"],
+  none: ["sword", "shield", "flanged_mace", "rondel_dagger", "oak_staff", "short_bow", "long_bow", "recurve_bow"],
+};
+
+export type GearDropKind = "weapon" | "armor" | "accessory";
+
+export interface GearLoot {
+  /** Chance a monster of this rarity leaves a weapon, an armour piece and an accessory. */
+  weapon: number;
+  armor: number;
+  accessory: number;
+  /** Weighted rarity of those pieces: higher-rarity monsters roll higher rungs. */
+  rarity: Array<[Rarity, number]>;
+  /** Bosses always leave at least this many pieces of gear. */
+  bossGuarantee: number;
+}
+
+/**
+ * The gear loot table, keyed by the monster's rarity (elite and boss monsters already turned up a
+ * rung). Rarer monsters drop gear more often, and roll it further up the rarity ladder.
+ */
+export const GEAR_LOOT: Record<Rarity, GearLoot> = {
+  common: {
+    weapon: 0.14,
+    armor: 0.14,
+    accessory: 0.1,
+    rarity: [
+      ["common", 80],
+      ["uncommon", 20],
+    ],
+    bossGuarantee: 1,
+  },
+  uncommon: {
+    weapon: 0.22,
+    armor: 0.2,
+    accessory: 0.14,
+    rarity: [
+      ["common", 35],
+      ["uncommon", 50],
+      ["rare", 15],
+    ],
+    bossGuarantee: 1,
+  },
+  rare: {
+    weapon: 0.32,
+    armor: 0.28,
+    accessory: 0.2,
+    rarity: [
+      ["uncommon", 25],
+      ["rare", 55],
+      ["epic", 20],
+    ],
+    bossGuarantee: 2,
+  },
+  epic: {
+    weapon: 0.45,
+    armor: 0.4,
+    accessory: 0.3,
+    rarity: [
+      ["rare", 20],
+      ["epic", 55],
+      ["legendary", 25],
+    ],
+    bossGuarantee: 2,
+  },
+  legendary: {
+    weapon: 0.6,
+    armor: 0.55,
+    accessory: 0.4,
+    rarity: [
+      ["epic", 30],
+      ["legendary", 60],
+      ["unique", 10],
+    ],
+    bossGuarantee: 2,
+  },
+  unique: {
+    weapon: 0.75,
+    armor: 0.7,
+    accessory: 0.55,
+    rarity: [
+      ["legendary", 45],
+      ["unique", 40],
+      ["artifact", 15],
+    ],
+    bossGuarantee: 3,
+  },
+  artifact: {
+    weapon: 0.9,
+    armor: 0.85,
+    accessory: 0.7,
+    rarity: [
+      ["legendary", 30],
+      ["unique", 40],
+      ["artifact", 30],
+    ],
+    bossGuarantee: 3,
+  },
+};
+
+const GEAR_KINDS: GearDropKind[] = ["weapon", "armor", "accessory"];
+
+/** Draw and remove one item from a gear pool (so one corpse never duplicates a piece). */
+const takeOne = (rand: () => number, pool: string[]): string | null => {
+  if (!pool.length) return null;
+  return pool.splice(Math.floor(rand() * pool.length), 1)[0];
+};
+
+/**
+ * What a monster of `kind` and `rarity` leaves: its crystal (usually), then two or three things from
+ * its kind's table, then gear (weapons, armour and accessories) from the rarity loot table. Higher
+ * rarity monsters drop gear more often, at higher rarities; bosses are guaranteed gear.
+ */
 export function rollDrops(rand: () => number, kind: MobKind, rarity: Rarity): Drop[] {
   const out: Drop[] = [];
   if (rand() < kind.crystalChance) {
@@ -374,6 +489,44 @@ export function rollDrops(rand: () => number, kind: MobKind, rarity: Rarity): Dr
     else if (def(id).category === "ammo") out.push({ id, qty: 4 + Math.floor(rand() * 9) });
     else out.push({ id, rarity: rollsRarity(id) ? rollWeaponRarity(rand, rarity) : undefined });
   }
-  if (kind.boss && kind.family === "skeleton") out.push({ id: BOSS_WEARS[Math.floor(rand() * BOSS_WEARS.length)], rarity: rollWeaponRarity(rand, rarity) });
+  // Gear from the rarity table: separately rolled weapon, armour and accessory (never a duplicate
+  // of something already on the corpse).
+  const gear = GEAR_LOOT[rarity];
+  const pools: Record<GearDropKind, string[]> = {
+    weapon: WEAPON_POOLS[kind.weapon].slice(),
+    armor: ARMOR_IDS.slice(),
+    accessory: JEWEL_IDS.slice(),
+  };
+  const used = new Set(out.map((d) => d.id));
+  const rolled = {} as Record<GearDropKind, boolean>;
+  const dropGear = (slot: GearDropKind): boolean => {
+    let id: string | null = null;
+    while (pools[slot].length) {
+      const next = takeOne(rand, pools[slot]);
+      if (next && !used.has(next)) {
+        id = next;
+        break;
+      }
+    }
+    if (!id) return false;
+    used.add(id);
+    out.push({ id, rarity: pick(rand, gear.rarity) });
+    return true;
+  };
+  let pieces = 0;
+  for (const slot of GEAR_KINDS) {
+    rolled[slot] = rand() < gear[slot];
+    if (rolled[slot] && dropGear(slot)) pieces++;
+  }
+  for (let guard = 0; kind.boss && pieces < gear.bossGuarantee && guard < 6; guard++) {
+    const missing = GEAR_KINDS.filter((s) => !rolled[s]);
+    const slot = missing.length ? pick(rand, missing.map((s): [GearDropKind, number] => [s, 1])) : GEAR_KINDS[pieces % GEAR_KINDS.length];
+    rolled[slot] = true;
+    if (dropGear(slot)) pieces++;
+  }
+  if (kind.boss && kind.family === "skeleton") {
+    const spare = BOSS_WEARS.filter((id) => !used.has(id));
+    if (spare.length) out.push({ id: spare[Math.floor(rand() * spare.length)], rarity: rollWeaponRarity(rand, rarity) });
+  }
   return out;
 }

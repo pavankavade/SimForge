@@ -1172,6 +1172,34 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     } else onHudUpdate({ hp: w.hp, maxHp: w.maxHp, dead: false });
     onPlayerHurt();
   };
+  // A monster's blade reached another monster: friendly fire. It does not touch the fighter, but
+  // shows its number and sounds when it happens nearby.
+  const friendlyHitRef = useRef<(attacker: MobAgent, targetId: number, dirX: number, dirZ: number) => void>(() => {});
+  friendlyHitRef.current = (attacker, targetId, dirX, dirZ) => {
+    const w = worldRef.current;
+    if (!w || attacker.dead) return;
+    const m = w.sim.mobs.find((o) => o.id === targetId);
+    if (!m || m.dead) return;
+    const before = m.hp;
+    const r = w.sim.hit(targetId, dirX, dirZ, attacker.stats.damage);
+    if (!r) return;
+    const px = w.walker.x * CELL_M;
+    const pz = w.walker.z * CELL_M;
+    if (Math.hypot(m.wx - px, m.wz - pz) >= 18) return;
+    const fx = combatFxRef.current;
+    const y = m.wy + m.height * 0.92;
+    if (r === "blocked") fx?.number(m.wx, y, m.wz, 0, "blocked");
+    else fx?.number(m.wx, y, m.wz, Math.max(0, before - m.hp), r === "killed" ? "kill" : "hit");
+    const ms = monsterSfxRef.current;
+    if (r === "blocked") sfxRef.current?.clang();
+    else if (m.family === "slime") ms?.squelch(m.scale * (r === "killed" ? 1.6 : 1));
+    else if (m.family === "human") sfxRef.current?.hit();
+    else {
+      ms?.boneHit();
+      if (r === "killed") ms?.collapse();
+    }
+    if (r === "killed" && m.kind.id === "bloatedSlime") ms?.squelch(2.2);
+  };
   // A trap caught him: armour softens it (no shield blocks spikes from below), a log throws him back.
   const hurtByTrap = (hit: TrapHit) => {
     const w = worldRef.current;
@@ -1252,6 +1280,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       {
         solid: (x, y, z) => worldRef.current?.combat.solid?.(x, y, z) ?? false,
         onPlayerHit: (m, body) => hurtPlayerRef.current(m, { damage: m.stats.damage, fromX: m.wx, fromZ: m.wz, blockable: true, how: "blade", bounce: body.bounce }),
+        onMobHit: (attacker, targetId, dirX, dirZ) => friendlyHitRef.current(attacker, targetId, dirX, dirZ),
         onSwing: (m, swing) => {
           const w = worldRef.current;
           if (w && Math.hypot(m.wx - w.walker.x * CELL_M, m.wz - w.walker.z * CELL_M) < 7) sfxRef.current?.swing(swing);
@@ -2119,8 +2148,17 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         if (near(e.snare.x, e.snare.z, 18)) sfxRef.current?.clang();
       }
       else if (e.type === "struck") {
-        // His arrow found a monster: a shield takes it, bone cracks, jelly squelches.
+        // His arrow found a monster: a shield takes it, bone cracks, jelly squelches. Friendly fire
+        // between monsters shows its damage too, but only sounds when it is near enough to hear.
+        const heard = !e.friendly || near(e.mob.wx, e.mob.wz, 18);
         if (e.mine) showDealt(e.mob, e.mob.hp + e.dealt, e.result, { head: e.head });
+        else if (e.friendly && heard) {
+          const fx = combatFxRef.current;
+          const y = e.mob.wy + e.mob.height * 0.92;
+          if (e.result === "blocked") fx?.number(e.mob.wx, y, e.mob.wz, 0, "blocked");
+          else fx?.number(e.mob.wx, y, e.mob.wz, e.dealt, e.result === "killed" ? "kill" : "hit");
+        }
+        if (!heard) continue;
         if (e.result === "blocked") sfxRef.current?.clang();
         else if (e.mob.family === "slime") ms?.squelch(e.mob.scale * (e.result === "killed" ? 1.6 : 1));
         else if (e.mob.family === "human") sfxRef.current?.hit();

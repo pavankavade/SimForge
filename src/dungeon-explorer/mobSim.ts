@@ -165,8 +165,9 @@ export type MobEvent =
   | { type: "impact"; projectile: Projectile; wall: boolean }
   | { type: "split"; mob: MobAgent }
   /** His arrow or snare caught a monster: what it took off (`dealt`), and whether it was this
-   * player's own (`mine`; in a party the leader's floor also flies the others' arrows). */
-  | { type: "struck"; mob: MobAgent; result: "blocked" | "hit" | "killed"; head: boolean; dealt: number; mine: boolean }
+   * player's own (`mine`; in a party the leader's floor also flies the others' arrows).
+   * `friendly`: one monster's arrow, lunge or acid struck another (mob-on-mob friendly fire). */
+  | { type: "struck"; mob: MobAgent; result: "blocked" | "hit" | "killed"; head: boolean; dealt: number; mine: boolean; friendly?: boolean }
   | { type: "hop"; mob: MobAgent }
   | { type: "snared"; mob: MobAgent; snare: Snare };
 
@@ -833,6 +834,22 @@ export function createMobSimulation(
           // It struck a monster (dead or stuck in him): do not also test the wall behind him.
           if (p.dead || p.stuck) break;
         }
+        // A monster's arrow or bolt: it can strike another monster in its path (friendly fire).
+        if (p.from !== 0) {
+          for (const m of mobs) {
+            if (m.dead || m.id === p.from) continue;
+            const hy = Math.max(m.wy + 0.1, Math.min(m.wy + m.height, p.y));
+            if (Math.hypot(p.x - m.wx, p.y - hy, p.z - m.wz) < m.radius + 0.06) {
+              const sp = Math.hypot(p.vx, p.vz) || 1;
+              const before = m.hp;
+              const result = hit(m.id, p.vx / sp, p.vz / sp, p.damage);
+              if (result) events.push({ type: "struck", mob: m, result, head: false, dealt: before - m.hp, mine: false, friendly: true });
+              p.dead = true;
+              break;
+            }
+          }
+          if (p.dead) break;
+        }
         // The fighters: a capsule from the feet to the crown (their arrows pass their friends).
         if (p.from !== 0) {
           for (let w = 0; w < party.length; w++) {
@@ -930,8 +947,9 @@ export function createMobSimulation(
     }
   };
 
-  /** Seconds before acid can burn each fighter again. */
+  /** Seconds before acid can burn each fighter again (and each monster: friendly fire). */
   const acidTick: number[] = [];
+  const acidMobTick = new Map<number, number>();
   const stepPuddles = (dt: number, party: PlayerView[]) => {
     for (const p of puddles) p.t += dt;
     for (let i = puddles.length - 1; i >= 0; i--) if (puddles[i].t > puddles[i].life) puddles.splice(i, 1);
@@ -945,7 +963,25 @@ export function createMobSimulation(
         if (fresh > 0.2 && Math.hypot(p.x - pl.wx, p.z - pl.wz) < p.r && Math.abs(p.y - pl.wy) < 0.6) {
           acidTick[w] = 0.5;
           const owner = mobs.find((m) => m.kind.id === "acidSlime") ?? mobs[0];
-          events.push({ type: "hit", mob: owner, damage: PUDDLE_BURN * 0.5, fromX: p.x, fromZ: p.z, blockable: false, how: "acid", who: w });
+          if (owner) events.push({ type: "hit", mob: owner, damage: PUDDLE_BURN * 0.5, fromX: p.x, fromZ: p.z, blockable: false, how: "acid", who: w });
+          break;
+        }
+      }
+    }
+    // Acid does not care whose trail it was: other monsters standing in it burn too (acid slimes
+    // are inured to their own ichor).
+    for (const m of mobs) {
+      if (m.dead || m.kind.id === "acidSlime") continue;
+      const left = (acidMobTick.get(m.id) ?? 0) - dt;
+      acidMobTick.set(m.id, left);
+      if (left > 0) continue;
+      for (const p of puddles) {
+        const fresh = Math.min(1, (p.life - p.t) / 1.5);
+        if (fresh > 0.2 && Math.hypot(p.x - m.wx, p.z - m.wz) < p.r && Math.abs(p.y - m.wy) < 0.6) {
+          acidMobTick.set(m.id, 0.5);
+          const before = m.hp;
+          const result = hit(m.id, 0, 0, PUDDLE_BURN * 0.5, true);
+          if (result) events.push({ type: "struck", mob: m, result, head: false, dealt: before - m.hp, mine: false, friendly: true });
           break;
         }
       }
@@ -1122,8 +1158,31 @@ export function createMobSimulation(
           const fz = Math.cos(m.yaw);
           const pace = (m.lungeT > LUNGE_S * 0.35 ? 2.4 : 0.4) * m.scale ** 0.5;
           moveToward(m, i, m.cx + fx, m.cz + fz, pace / CELL_M, dt);
-          if (before > LUNGE_S * 0.45 && m.lungeT <= LUNGE_S * 0.45 && distM < m.kind.reach + m.radius + 0.45 && !throughShut(m.cx, m.cz, pCx, pCz)) {
-            events.push({ type: "hit", mob: m, damage: m.stats.damage, fromX: m.wx, fromZ: m.wz, blockable: true, how: "lunge", who: m.target });
+          if (before > LUNGE_S * 0.45 && m.lungeT <= LUNGE_S * 0.45) {
+            const lungeReach = m.kind.reach + m.radius + 0.45;
+            // Friendly fire: another monster caught in the lunge takes the blow instead of the fighter.
+            let victim: MobAgent | null = null;
+            let bestD = Infinity;
+            for (const o of mobs) {
+              if (o === m || o.dead) continue;
+              const ox = o.wx - m.wx;
+              const oz = o.wz - m.wz;
+              const d = Math.hypot(ox, oz);
+              if (d > lungeReach + o.radius) continue;
+              if (d > 0.05 && (ox * fx + oz * fz) / d < 0.35) continue;
+              if (throughShut(m.cx, m.cz, o.cx, o.cz)) continue;
+              if (d < bestD) {
+                bestD = d;
+                victim = o;
+              }
+            }
+            if (victim) {
+              const hpBefore = victim.hp;
+              const result = hit(victim.id, fx, fz, m.stats.damage);
+              if (result) events.push({ type: "struck", mob: victim, result, head: false, dealt: hpBefore - victim.hp, mine: false, friendly: true });
+            } else if (distM < lungeReach && !throughShut(m.cx, m.cz, pCx, pCz)) {
+              events.push({ type: "hit", mob: m, damage: m.stats.damage, fromX: m.wx, fromZ: m.wz, blockable: true, how: "lunge", who: m.target });
+            }
           }
           if (m.lungeT <= 0) m.lungeT = 0;
           place(m, dt);
