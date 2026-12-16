@@ -32,7 +32,7 @@ import { LootScreen } from "./LootScreen";
 import { renderGearIcons } from "./gearIcons";
 import { STAFF_TIP_Z, dressGear, gearKey, heldBy, paladinGearKey } from "./mace";
 import { BELT_SLOTS, addArrows, arrowCount, equipFromBag, fitClass, grantClassKit, heldOf, loadBow, shootLoaded, loadInventory, normalizeInventory, saveInventory, spendBelt, unequipToBag, wornOf, type PlayerInv } from "./playerInv";
-import { addItem, def, emptyGrid, migrateGrid, newItem, removeItem, wearableBy, type GearSlot, type Grid, type ItemInst } from "./items";
+import { addItem, def, emptyGrid, migrateGrid, newItem, removeItem, takeQty, wearableBy, type GearSlot, type Grid, type ItemInst } from "./items";
 import { itemIcons } from "./icons";
 import { loadModel } from "./props3d";
 import { ShopScreen } from "./ShopScreen";
@@ -5517,7 +5517,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
           onInv={setInv}
           onUse={(item) => {
             healQueueRef.current += def(item.id).heal ?? 0;
-            setInv((v) => ({ ...v, bag: removeItem(v.bag, item.uid) }));
+            setInv((v) => ({ ...v, bag: takeQty(v.bag, item.uid, 1) }));
           }}
           icons={allIcons}
           viewport={viewport}

@@ -3,7 +3,7 @@
 // right-click / double-click (double-tap) to move an item across; Take all fills the bag as far as
 // it goes. Coins go straight into his purse.
 import React, { useEffect, useState } from "react";
-import { addItem, def, fitsAt, itemOf, placeItem, removeItem, type Grid, type ItemInst } from "./items";
+import { addItem, def, fitsAt, gridWeight, itemOf, placeItem, removeItem, stackInto, stackQty, stackTargetAt, takeQty, type Grid, type ItemInst } from "./items";
 import { DragGhost, GOLD, GridView, ItemTooltip, PANEL_BG, PANEL_BORDER, btn, useItemDrag, type DragFrom, type DragState, type DropTarget, type Icons } from "./itemsUi";
 import { intoPurse, type PlayerInv } from "./playerInv";
 
@@ -36,6 +36,15 @@ export const LootScreen: React.FC<LootScreenProps> = ({ title, subtitle, contain
       onContainer(removeItem(container, item.uid));
       return true;
     }
+    if (at) {
+      const target = stackTargetAt(inv.bag, item, at.x, at.y);
+      const merged = target ? stackInto(inv.bag, item, target.item.uid) : null;
+      if (merged) {
+        onInv({ ...inv, bag: merged.grid });
+        onContainer(takeQty(container, item.uid, merged.moved));
+        return true;
+      }
+    }
     const bag = at ? (fitsAt(inv.bag, item.id, at.x, at.y) ? placeItem(inv.bag, item, at.x, at.y) : null) : addItem(inv.bag, item);
     if (!bag) {
       setToast(at ? "It doesn't fit there" : "No room in your bag");
@@ -48,6 +57,15 @@ export const LootScreen: React.FC<LootScreenProps> = ({ title, subtitle, contain
 
   /** Back into the chest (at a cell, or the first gap). */
   const stash = (item: ItemInst, at?: { x: number; y: number }) => {
+    if (at) {
+      const target = stackTargetAt(container, item, at.x, at.y);
+      const merged = target ? stackInto(container, item, target.item.uid) : null;
+      if (merged) {
+        onContainer(merged.grid);
+        onInv({ ...inv, bag: takeQty(inv.bag, item.uid, merged.moved) });
+        return;
+      }
+    }
     const g = at ? (fitsAt(container, item.id, at.x, at.y) ? placeItem(container, item, at.x, at.y) : null) : addItem(container, item);
     if (!g) return setToast(at ? "It doesn't fit there" : "No room in there");
     onContainer(g);
@@ -59,6 +77,14 @@ export const LootScreen: React.FC<LootScreenProps> = ({ title, subtitle, contain
     const from = d.from.grid;
     if (from === t.grid) {
       const g = from === "loot" ? container : inv.bag;
+      const target = stackTargetAt(g, d.item, t.x, t.y);
+      const merged = target ? stackInto(g, d.item, target.item.uid) : null;
+      if (merged) {
+        const next = takeQty(merged.grid, d.item.uid, merged.moved);
+        if (from === "loot") onContainer(next);
+        else onInv({ ...inv, bag: next });
+        return;
+      }
       if (!fitsAt(g, d.item.id, t.x, t.y, d.item.uid)) return setToast("It doesn't fit there");
       if (from === "loot") onContainer(placeItem(container, d.item, t.x, t.y));
       else onInv({ ...inv, bag: placeItem(inv.bag, d.item, t.x, t.y) });
@@ -114,7 +140,7 @@ export const LootScreen: React.FC<LootScreenProps> = ({ title, subtitle, contain
     ? Math.max(18, Math.min(40, Math.floor((vw - 36) / Math.max(container.w, inv.bag.w)), Math.floor((vh - 190) / (container.h + inv.bag.h))))
     : Math.max(20, Math.min(52, Math.floor((vw - 120) / cols), Math.floor((vh - 200) / Math.max(container.h, inv.bag.h))));
 
-  const value = container.items.reduce((a, p) => a + itemOf(p.item).value * (p.item.qty ?? 1), 0);
+  const value = container.items.reduce((a, p) => a + itemOf(p.item).value * stackQty(p.item), 0);
   const hover = dnd.hover;
   const panel = (label: string, right: React.ReactNode, body: React.ReactNode) => (
     <div style={{ background: PANEL_BG, border: PANEL_BORDER, padding: "12px 14px", pointerEvents: "auto", alignSelf: "flex-start" }}>
@@ -163,7 +189,7 @@ export const LootScreen: React.FC<LootScreenProps> = ({ title, subtitle, contain
         {panel(
           "YOUR BAG",
           <span>
-            <b style={{ color: GOLD }}>{inv.gold}</b> gold · {inv.bag.items.reduce((a, p) => a + def(p.item.id).weight, 0).toFixed(1)} kg
+            <b style={{ color: GOLD }}>{inv.gold}</b> gold · {gridWeight(inv.bag).toFixed(1)} kg
           </span>,
           <GridView id="bag" grid={inv.bag} cell={cell} icons={icons} dnd={dnd} />
         )}

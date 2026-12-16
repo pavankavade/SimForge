@@ -94,6 +94,8 @@ export const isWeaponSlot = (s: GearSlot): s is WeaponSlot => (WEAPON_SLOTS as G
 export const setOf = (s: WeaponSlot): 1 | 2 => (s.endsWith("1") ? 1 : 2);
 /** Arrows come in stacks of this many. */
 export const ARROW_STACK = 30;
+/** Stackable small items (draughts, bandages, food, crystals, parts, gems) stack this high. */
+export const STACK_MAX = 5;
 
 export interface ItemDef {
   id: string;
@@ -135,7 +137,7 @@ export interface ItemDef {
   heal?: number;
   /** ...over this many seconds (a bandage), rather than at once. */
   healOver?: number;
-  /** How many fit in one cell (coins). */
+  /** How many fit in one stack/cell (coins, arrows, small stackables). */
   stack?: number;
   /** What its rig pieces look like: plate (as built), leather or cloth on the same shapes. */
   finish?: Finish;
@@ -237,11 +239,11 @@ const priceFor = (a: { rarity: Rarity; armor?: number; damage?: number; block?: 
 
 const OTHER: ItemDef[] = [
   { id: "coins", name: "Gold coins", note: "Struck with a king nobody remembers", kind: "Coins", category: "coins", w: 1, h: 1, rarity: "common", weight: 0.01, value: 1, stack: 999 },
-  { id: "potion", name: "Healing draught", note: "Bitter, red, and it works", kind: "Drink", category: "consumable", w: 1, h: 1, rarity: "uncommon", weight: 0.3, value: 30, heal: 40 },
-  { id: "bandage", name: "Linen bandage", note: "Boiled linen; slow, but it stops the bleeding", kind: "Bandage", category: "consumable", w: 1, h: 1, rarity: "common", weight: 0.1, value: 14, heal: 35, healOver: 6 },
-  { id: "apple", name: "Apple", note: "A little wrinkled", kind: "Food", category: "consumable", w: 1, h: 1, rarity: "common", weight: 0.2, value: 2, heal: 8 },
-  { id: "ruby", name: "Ruby", note: "Cut and polished, the size of a thumbnail", kind: "Gem", category: "valuable", w: 1, h: 1, rarity: "rare", weight: 0.02, value: 90 },
-  { id: "sapphire", name: "Star sapphire", note: "A pale star moves in it", kind: "Gem", category: "valuable", w: 1, h: 1, rarity: "epic", weight: 0.02, value: 170 },
+  { id: "potion", name: "Healing draught", note: "Bitter, red, and it works", kind: "Drink", category: "consumable", w: 1, h: 1, rarity: "uncommon", weight: 0.3, value: 30, heal: 40, stack: STACK_MAX },
+  { id: "bandage", name: "Linen bandage", note: "Boiled linen; slow, but it stops the bleeding", kind: "Bandage", category: "consumable", w: 1, h: 1, rarity: "common", weight: 0.1, value: 14, heal: 35, healOver: 6, stack: STACK_MAX },
+  { id: "apple", name: "Apple", note: "A little wrinkled", kind: "Food", category: "consumable", w: 1, h: 1, rarity: "common", weight: 0.2, value: 2, heal: 8, stack: STACK_MAX },
+  { id: "ruby", name: "Ruby", note: "Cut and polished, the size of a thumbnail", kind: "Gem", category: "valuable", w: 1, h: 1, rarity: "rare", weight: 0.02, value: 90, stack: STACK_MAX },
+  { id: "sapphire", name: "Star sapphire", note: "A pale star moves in it", kind: "Gem", category: "valuable", w: 1, h: 1, rarity: "epic", weight: 0.02, value: 170, stack: STACK_MAX },
   { id: "goblet", name: "Brass goblet", note: "A pair, dented from a feast", kind: "Valuable", category: "valuable", w: 1, h: 2, rarity: "uncommon", weight: 0.6, value: 45 },
   { id: "ewer", name: "Brass ewer", note: "Tall and engraved", kind: "Valuable", category: "valuable", w: 1, h: 2, rarity: "uncommon", weight: 1.2, value: 55 },
   { id: "vase", name: "Glazed vase", note: "White glaze, one hairline crack", kind: "Valuable", category: "valuable", w: 1, h: 2, rarity: "common", weight: 1, value: 25 },
@@ -257,10 +259,10 @@ const OTHER: ItemDef[] = [
   { id: "bone_bow", name: "Bone-limbed bow", note: "Horn and bone, strung with something dried", kind: "Trophy", category: "trophy", w: 1, h: 4, rarity: "uncommon", weight: 0.9, value: 42 },
   { id: "bone_staff", name: "Bone staff", note: "A thighbone on a blackthorn shaft; it hums near crystal", kind: "Trophy", category: "trophy", w: 1, h: 4, rarity: "rare", weight: 1.4, value: 75 },
   // What monsters leave besides their crystal.
-  { id: "bone", name: "Bone fragments", note: "Grey, dry, and still faintly warm with mana", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "common", weight: 0.3, value: 4 },
-  { id: "skull", name: "Hollow skull", note: "The light in the sockets went out when it fell", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "uncommon", weight: 0.6, value: 14 },
-  { id: "grave_dust", name: "Grave dust", note: "Ash of bone that held a spell too long", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "uncommon", weight: 0.1, value: 18 },
-  { id: "spell_page", name: "Scorched spell page", note: "Half a cantrip in a hand nobody reads now", kind: "Valuable", category: "valuable", w: 1, h: 1, rarity: "rare", weight: 0.05, value: 46 },
+  { id: "bone", name: "Bone fragments", note: "Grey, dry, and still faintly warm with mana", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "common", weight: 0.3, value: 4, stack: STACK_MAX },
+  { id: "skull", name: "Hollow skull", note: "The light in the sockets went out when it fell", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "uncommon", weight: 0.6, value: 14, stack: STACK_MAX },
+  { id: "grave_dust", name: "Grave dust", note: "Ash of bone that held a spell too long", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "uncommon", weight: 0.1, value: 18, stack: STACK_MAX },
+  { id: "spell_page", name: "Scorched spell page", note: "Half a cantrip in a hand nobody reads now", kind: "Valuable", category: "valuable", w: 1, h: 1, rarity: "rare", weight: 0.05, value: 46, stack: STACK_MAX },
   { id: "candle", name: "Black candle", note: "Tallow and soot, burnt to the knuckle", kind: "Valuable", category: "valuable", w: 1, h: 1, rarity: "common", weight: 0.2, value: 7 },
   // The fighter's ranged kit: a recurve bow (the bow slot, key 2) and arrows, a stack to a cell pair.
   { id: "flanged_mace", name: "Flanged mace", note: "Seven steel flanges on an ash haft; it breaks bone through mail", kind: "Main hand", category: "weapon", slot: "sword", w: 1, h: 3, rarity: "common", weight: 1.5, value: 150, damage: 36, blunt: true, held: "mace" },
@@ -271,8 +273,8 @@ const OTHER: ItemDef[] = [
   { id: "recurve_bow", name: "Recurve bow", note: "Ash and horn, the tips bent forward; a strong draw", kind: "Ranged", category: "weapon", slot: "bow", w: 1, h: 4, rarity: "common", weight: 1.1, value: 160, damage: 34 },
   { id: "arrows", name: "Arrows", note: "Bodkin heads, grey goose fletching. Thirty to a bundle.", kind: "Ammunition", category: "ammo", w: 1, h: 2, rarity: "common", weight: 0.03, value: 2, stack: ARROW_STACK },
   { id: "signet", name: "Signet ring", note: "A knight's seal; the house died with him", kind: "Valuable", category: "valuable", w: 1, h: 1, rarity: "rare", weight: 0.02, value: 85 },
-  { id: "slime_gel", name: "Slime gel", note: "Cold, clear, and it will not stop wobbling", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "common", weight: 0.4, value: 6 },
-  { id: "acid_gland", name: "Acid gland", note: "Keep it away from your steel", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "uncommon", weight: 0.3, value: 26 },
+  { id: "slime_gel", name: "Slime gel", note: "Cold, clear, and it will not stop wobbling", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "common", weight: 0.4, value: 6, stack: STACK_MAX },
+  { id: "acid_gland", name: "Acid gland", note: "Keep it away from your steel", kind: "Monster part", category: "material", w: 1, h: 1, rarity: "uncommon", weight: 0.3, value: 26, stack: STACK_MAX },
   { id: "ring", name: "Tarnished ring", note: "Someone lost a finger to a slime once", kind: "Valuable", category: "valuable", w: 1, h: 1, rarity: "uncommon", weight: 0.02, value: 32 },
 ];
 
@@ -303,6 +305,7 @@ for (const r of RARITIES) {
     rarity: r,
     weight: 0.1 + rarityRank(r) * 0.05,
     value: CRYSTAL_VALUE[r],
+    stack: STACK_MAX,
   });
 }
 
@@ -389,7 +392,7 @@ export function migrateGrid(g: Grid): { grid: Grid; gold: number } {
 export interface ItemInst {
   uid: string;
   id: string;
-  /** Coins only. */
+  /** Stack size (absent means one), for coins, ammunition and small stackable items. */
   qty?: number;
   /** A weapon's or armour piece's own rarity (it rolled one), instead of its def's. */
   rarity?: Rarity;
@@ -477,28 +480,93 @@ export function firstFit(g: Grid, id: string, ignore?: string): { x: number; y: 
   return null;
 }
 
+/** How many are in this instance's stack (1 when it has no qty). */
+export const stackQty = (item: ItemInst): number => item.qty ?? 1;
+
+/** Can two instances share a stack? Same item, rarity (quality), modifiers and loaded count. */
+export function sameStack(a: ItemInst, b: ItemInst): boolean {
+  if (a.id !== b.id) return false;
+  const base = def(a.id).rarity;
+  if ((a.rarity ?? base) !== (b.rarity ?? base)) return false;
+  if ((a.loaded ?? 0) !== (b.loaded ?? 0)) return false;
+  const am = a.mods ?? [];
+  const bm = b.mods ?? [];
+  if (am.length !== bm.length) return false;
+  for (let i = 0; i < am.length; i++) if (am[i][0] !== bm[i][0] || am[i][1] !== bm[i][1]) return false;
+  return true;
+}
+
+/** The stack at cell (x, y) that `item` can merge into, if any (same quality and not full). */
+export function stackTargetAt(g: Grid, item: ItemInst, x: number, y: number): Placed | null {
+  const cap = def(item.id).stack ?? 1;
+  if (cap <= 1) return null;
+  for (const p of g.items) {
+    if (p.x !== x || p.y !== y || p.item.uid === item.uid) continue;
+    if (!sameStack(p.item, item) || stackQty(p.item) >= cap) continue;
+    return p;
+  }
+  return null;
+}
+
+/**
+ * Merge `item` into the stack `targetUid` in `g` (same quality, up to the def's stack cap).
+ * Only `g` changes; the caller takes the returned `moved` count off the source.
+ */
+export function stackInto(g: Grid, item: ItemInst, targetUid: string): { grid: Grid; moved: number } | null {
+  const cap = def(item.id).stack ?? 1;
+  if (cap <= 1) return null;
+  const ti = g.items.findIndex((p) => p.item.uid === targetUid);
+  if (ti < 0) return null;
+  const target = g.items[ti].item;
+  if (target.uid === item.uid || !sameStack(target, item)) return null;
+  const have = stackQty(target);
+  if (have >= cap) return null;
+  const moved = Math.min(stackQty(item), cap - have);
+  const items = g.items.map((p, i) => (i === ti ? { ...p, item: { ...p.item, qty: have + moved } } : p));
+  return { grid: { ...g, items }, moved };
+}
+
+/** Take `n` off the stack `uid` (an emptied stack goes). */
+export function takeQty(g: Grid, uid: string, n: number): Grid {
+  const items: Placed[] = [];
+  for (const p of g.items) {
+    if (p.item.uid !== uid) {
+      items.push(p);
+      continue;
+    }
+    const left = stackQty(p.item) - n;
+    if (left > 0) items.push({ ...p, item: { ...p.item, qty: left } });
+  }
+  return { ...g, items };
+}
+
 /**
  * A copy of the grid with the item placed at the first free spot, or null if it doesn't fit.
- * Ammunition tops up the stacks already there first (up to `stack` each), then takes a new spot.
+ * Stackable items (ammunition, draughts, crystals, parts, gems, coins) top up stacks of the same
+ * quality first, then take new spots in stacks of at most `stack` each.
  */
 export function addItem(g: Grid, item: ItemInst): Grid | null {
   const d = def(item.id);
-  if (d.category === "ammo" && d.stack) {
-    let left = item.qty ?? 1;
+  const cap = d.stack ?? 1;
+  if (cap > 1) {
+    let left = stackQty(item);
     const items = g.items.map((p) => {
-      if (left <= 0 || p.item.id !== item.id || (p.item.qty ?? 1) >= (d.stack ?? 1)) return p;
-      const take = Math.min(left, (d.stack ?? 1) - (p.item.qty ?? 1));
+      if (left <= 0 || !sameStack(p.item, item)) return p;
+      const have = stackQty(p.item);
+      if (have >= cap) return p;
+      const take = Math.min(left, cap - have);
       left -= take;
-      return { ...p, item: { ...p.item, qty: (p.item.qty ?? 1) + take } };
+      return { ...p, item: { ...p.item, qty: have + take } };
     });
-    // The rest in new stacks of at most `stack` each (the first keeps the item's uid).
+    // The rest in new stacks of at most `cap` each (the first keeps the item's uid).
     let out: Grid = { ...g, items };
     let first = true;
     while (left > 0) {
-      const n = Math.min(left, d.stack);
+      const n = Math.min(left, cap);
       const p = firstFit(out, item.id);
       if (!p) return null;
-      const it = first ? { ...item, qty: n } : newItem(item.id, n);
+      const it: ItemInst = first ? { ...item } : { ...item, uid: newItem(item.id).uid };
+      if (n > 1 || it.qty !== undefined) it.qty = n;
       out = { ...out, items: out.items.concat([{ item: it, x: p.x, y: p.y }]) };
       left -= n;
       first = false;
@@ -510,7 +578,7 @@ export function addItem(g: Grid, item: ItemInst): Grid | null {
 }
 
 /** Arrows in a grid (every stack). */
-export const arrowsIn = (g: Grid): number => g.items.reduce((a, p) => a + (p.item.id === "arrows" ? (p.item.qty ?? 1) : 0), 0);
+export const arrowsIn = (g: Grid): number => g.items.reduce((a, p) => a + (p.item.id === "arrows" ? stackQty(p.item) : 0), 0);
 
 export const removeItem = (g: Grid, uid: string): Grid => ({ ...g, items: g.items.filter((p) => p.item.uid !== uid) });
 
@@ -547,5 +615,4 @@ export function sortGrid(g: Grid): Grid {
   return out;
 }
 
-export const gridWeight = (g: Grid) =>
-  g.items.reduce((a, p) => a + def(p.item.id).weight * (p.item.qty ? (def(p.item.id).category === "ammo" ? p.item.qty : p.item.qty / 100) : 1), 0);
+export const gridWeight = (g: Grid) => g.items.reduce((a, p) => a + def(p.item.id).weight * stackQty(p.item), 0);

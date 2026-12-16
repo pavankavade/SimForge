@@ -3,7 +3,7 @@
 // double-tap does the quick move the screen defines (equip, use, take, stash).
 import React, { useEffect, useRef, useState } from "react";
 import type { ClassId } from "./classes";
-import { ARMOR_TYPE, RARITY, def, fitsAt, itemOf, wearableBy, type GearSlot, type Grid, type ItemInst } from "./items";
+import { ARMOR_TYPE, RARITY, def, fitsAt, itemOf, stackQty, stackTargetAt, wearableBy, type GearSlot, type Grid, type ItemInst } from "./items";
 import { ATTRIBUTE_INFO, modLine, type AttributeId } from "./stats";
 
 export type Icons = Record<string, string | undefined>;
@@ -85,7 +85,7 @@ export const ItemTooltip: React.FC<{ item: ItemInst; hint?: string; x: number; y
     >
       <div style={{ fontSize: 15, fontWeight: 700, color: r.color }}>
         {it.name}
-        {item.qty ? ` × ${item.qty}` : ""}
+        {stackQty(item) > 1 ? ` × ${stackQty(item)}` : ""}
       </div>
       <div style={{ fontSize: 11, color: "#9a917f", marginTop: 1 }}>
         {r.label} · {it.armorType ? `${ARMOR_TYPE[it.armorType].label} · ` : ""}
@@ -115,8 +115,8 @@ export const ItemTooltip: React.FC<{ item: ItemInst; hint?: string; x: number; y
           ))}
         </div>
       ) : null}
-      {line("Weight", `${it.weight.toFixed(it.weight < 0.1 ? 2 : 1)} kg`)}
-      {line("Value", `${it.value * (item.qty ?? 1)} gold`)}
+      {line("Weight", `${(it.weight * stackQty(item)).toFixed(it.weight < 0.1 ? 2 : 1)} kg`)}
+      {line("Value", `${it.value * stackQty(item)} gold`)}
       <div style={{ fontSize: 11, color: "#8f8676", fontStyle: "italic", marginTop: 8 }}>{it.note}</div>
       {hint ? <div style={{ fontSize: 10, color: "#6e675b", marginTop: 8 }}>{hint}</div> : null}
     </div>
@@ -295,7 +295,11 @@ export const GridView: React.FC<{ id: string; grid: Grid; cell: number; icons: I
   const drag = dnd.drag;
   const over = drag ? dropTargetAt(drag) : null;
   const landing = over && over.kind === "grid" && over.grid === id ? over : null;
-  const landingFits = drag && landing ? fitsAt(grid, drag.item.id, landing.x, landing.y, drag.from.kind === "grid" && drag.from.grid === id ? drag.item.uid : undefined) : false;
+  const landingFits =
+    drag && landing
+      ? fitsAt(grid, drag.item.id, landing.x, landing.y, drag.from.kind === "grid" && drag.from.grid === id ? drag.item.uid : undefined) ||
+        !!stackTargetAt(grid, drag.item, landing.x, landing.y)
+      : false;
   return (
     <div
       data-drop={`grid:${id}`}
@@ -345,8 +349,8 @@ export const GridView: React.FC<{ id: string; grid: Grid; cell: number; icons: I
             }}
           >
             <ItemIcon id={p.item.id} icons={icons} w={it.w * cell - 6} h={it.h * cell - 6} />
-            {p.item.qty ? (
-              <div style={{ position: "absolute", right: 2, bottom: 1, fontSize: Math.max(9, cell * 0.3), fontWeight: 800, color: "#fff2b0", textShadow: "0 1px 2px #000", pointerEvents: "none" }}>{p.item.qty}</div>
+            {stackQty(p.item) > 1 ? (
+              <div style={{ position: "absolute", right: 2, bottom: 1, fontSize: Math.max(9, cell * 0.3), fontWeight: 800, color: "#fff2b0", textShadow: "0 1px 2px #000", pointerEvents: "none" }}>{stackQty(p.item)}</div>
             ) : null}
           </div>
         );

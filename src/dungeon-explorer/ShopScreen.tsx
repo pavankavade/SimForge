@@ -5,7 +5,7 @@
 // picks several at once, and Sell all clears the sellable bag. Click a row to pick it, double-click
 // (or the button) to deal.
 import React, { useEffect, useMemo, useState } from "react";
-import { RARITY, addItem, def, itemOf, newItem, removeItem, type ItemDef, type ItemInst } from "./items";
+import { RARITY, addItem, def, itemOf, newItem, removeItem, stackQty, type ItemDef, type ItemInst } from "./items";
 import { ItemIcon, type Icons } from "./itemsUi";
 import { buyQty, buysItem, css, premiumWares, priceOf, priceOfItem, sellPriceOf, soldPremium, type Merchant } from "./merchants";
 import type { PlayerInv } from "./playerInv";
@@ -75,7 +75,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
 
   const have = (id: string) => {
     const worn = Object.keys(inv.equipped).filter((k) => inv.equipped[k as keyof typeof inv.equipped]?.id === id).length;
-    return worn + inv.bag.items.filter((p) => p.item.id === id).length;
+    return worn + inv.bag.items.reduce((a, p) => a + (p.item.id === id ? stackQty(p.item) : 0), 0);
   };
 
   const buyPrice = (r: Row): number => (r.item ? priceOfItem(r.item) : priceOf(r.id));
@@ -275,7 +275,10 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
                     <ItemIcon id={r.id} icons={icons} w={34} h={34} ghost={dim} />
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, color: dim ? `${col}88` : col, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.name}</div>
+                    <div style={{ fontSize: 14, color: dim ? `${col}88` : col, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {item.name}
+                      {r.item && stackQty(r.item) > 1 ? ` × ${stackQty(r.item)}` : ""}
+                    </div>
                     <div style={{ fontSize: 11, color: "#8f8676" }}>
                       {item.kind} · {statLine(item)} · {item.weight} kg
                     </div>
@@ -305,7 +308,9 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
                 ) : (
                   <>
                     <div style={{ fontSize: 13, color: RARITY[it.rarity].color, fontWeight: 600 }}>
-                      {it.name} <span style={{ fontSize: 11, color: "#8f8676", fontWeight: 400 }}>{RARITY[it.rarity].label}</span>
+                      {it.name}
+                      {picked.item && stackQty(picked.item) > 1 ? ` × ${stackQty(picked.item)}` : ""}{" "}
+                      <span style={{ fontSize: 11, color: "#8f8676", fontWeight: 400 }}>{RARITY[it.rarity].label}</span>
                     </div>
                     {picked.item?.mods?.length ? (
                       <div style={{ fontSize: 11, color: "#8fd0ff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>

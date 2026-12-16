@@ -288,7 +288,8 @@ function cleanItem(raw: unknown): ItemInst | null {
   const it = raw as Partial<ItemInst>;
   if (typeof it.uid !== "string" || typeof it.id !== "string" || !it.uid || !it.id) return null;
   const out: ItemInst = { uid: it.uid.slice(0, 80), id: it.id.slice(0, 64) };
-  if (finiteNum(it.qty) && it.qty > 0) out.qty = Math.max(1, Math.floor(it.qty));
+  const cap = def(out.id).stack;
+  if (cap && finiteNum(it.qty) && it.qty > 0) out.qty = Math.max(1, Math.min(cap, Math.floor(it.qty)));
   if (typeof it.rarity === "string" && (RARITIES as readonly string[]).indexOf(it.rarity) >= 0) out.rarity = it.rarity;
   if (finiteNum(it.loaded) && it.loaded >= 0) out.loaded = Math.floor(it.loaded);
   if (Array.isArray(it.mods)) {
@@ -444,12 +445,17 @@ export function fromBelt(inv: PlayerInv, i: number, at?: { x: number; y: number 
   return { ...inv, bag, belt };
 }
 
-/** Use belt slot `i` up; the next of the same kind in the bag takes its place. */
+/** Use one off belt slot `i`; a stack above one stays, else the next of the same kind in the bag takes its place. */
 export function spendBelt(inv: PlayerInv, i: number): { inv: PlayerInv; used: ItemInst } | null {
   const it = inv.belt[i];
   if (!it) return null;
   const belt = inv.belt.slice();
   let bag = inv.bag;
+  const have = it.qty ?? 1;
+  if (have > 1) {
+    belt[i] = { ...it, qty: have - 1 };
+    return { inv: { ...inv, bag, belt }, used: it };
+  }
   const next = bag.items.find((q) => q.item.id === it.id);
   if (next) bag = removeItem(bag, next.item.uid);
   belt[i] = next ? next.item : null;

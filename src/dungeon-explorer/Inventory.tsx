@@ -7,7 +7,7 @@
 // chests, the bag, the belt and his slots (a chest piece dropped on him is put on straight away).
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClassId } from "./classes";
-import { ARMOR_TYPE, RARITY, SLOT_LABEL, addItem, arrowsIn, def, fitsAt, handOf, isWeaponSlot, itemOf, placeItem, removeItem, wearableBy, type GearSlot, type Grid, type ItemInst, type WeaponSlot } from "./items";
+import { ARMOR_TYPE, RARITY, SLOT_LABEL, addItem, arrowsIn, def, fitsAt, handOf, isWeaponSlot, itemOf, placeItem, removeItem, stackInto, stackQty, stackTargetAt, takeQty, wearableBy, type GearSlot, type Grid, type ItemInst, type WeaponSlot } from "./items";
 import { DragGhost, GOLD, GridView, ItemIcon, ItemTooltip, PANEL_BG, PANEL_BORDER, btn, useItemDrag, type DragFrom, type DragState, type DropTarget, type Icons } from "./itemsUi";
 import { ATTRIBUTES, ATTRIBUTE_INFO, statLines, type Attributes, type Stats } from "./stats";
 import { BAG_H, BAG_W, BELT_SLOTS, allItems, beltable, equipFromBag, equipFromGrid, fromBelt, intoPurse, slotFor, sortBag, toBelt, unequipToBag, type PlayerInv } from "./playerInv";
@@ -113,6 +113,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({ name, heroClas
     return c ? c.grid : null;
   };
 
+  /** Take `moved` off belt slot `i` (an emptied slot goes). */
+  const takeOffBelt = (belt: Array<ItemInst | null>, i: number, moved: number): Array<ItemInst | null> => {
+    const next = belt.slice();
+    const cur = next[i];
+    if (!cur) return next;
+    const left = stackQty(cur) - moved;
+    next[i] = left > 0 ? { ...cur, qty: left } : null;
+    return next;
+  };
+
   /** Out of a chest into the bag (at a cell, or the first gap); coins into his purse. */
   const takeFromChest = (s: StashView, chest: string, item: ItemInst, at?: { x: number; y: number }) => {
     const g = chestGrid(chest);
@@ -121,6 +131,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({ name, heroClas
       onInv(intoPurse(inv, item));
       s.onChests([[chest, removeItem(g, item.uid)]]);
       return;
+    }
+    if (at) {
+      const target = stackTargetAt(inv.bag, item, at.x, at.y);
+      const merged = target ? stackInto(inv.bag, item, target.item.uid) : null;
+      if (merged) {
+        onInv({ ...inv, bag: merged.grid });
+        s.onChests([[chest, takeQty(g, item.uid, merged.moved)]]);
+        return;
+      }
     }
     const bag = at ? (fitsAt(inv.bag, item.id, at.x, at.y) ? placeItem(inv.bag, item, at.x, at.y) : null) : addItem(inv.bag, item);
     if (!bag) return setToast(at ? "It doesn't fit there" : "No room in your bag");
@@ -133,6 +152,35 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({ name, heroClas
     const g = chestGrid(chest);
     if (!g) return;
     const same = from.kind === "grid" && from.grid === chest;
+    if (at) {
+      const target = stackTargetAt(g, item, at.x, at.y);
+      const merged = target ? stackInto(g, item, target.item.uid) : null;
+      if (merged) {
+        const moved = merged.moved;
+        if (from.kind === "grid" && from.grid !== "bag") {
+          if (same) {
+            s.onChests([[chest, takeQty(merged.grid, item.uid, moved)]]);
+            return;
+          }
+          const was = chestGrid(from.grid);
+          s.onChests(was ? [[from.grid, takeQty(was, item.uid, moved)], [chest, merged.grid]] : [[chest, merged.grid]]);
+          return;
+        }
+        if (from.kind === "grid") {
+          s.onChests([[chest, merged.grid]]);
+          onInv({ ...inv, bag: takeQty(inv.bag, item.uid, moved) });
+        } else if (from.kind === "slot") {
+          s.onChests([[chest, merged.grid]]);
+          const equipped = { ...inv.equipped };
+          delete equipped[from.slot];
+          onInv({ ...inv, equipped });
+        } else {
+          s.onChests([[chest, merged.grid]]);
+          onInv({ ...inv, belt: takeOffBelt(inv.belt, from.index, moved) });
+        }
+        return;
+      }
+    }
     const next = at ? (fitsAt(g, item.id, at.x, at.y, same ? item.uid : undefined) ? placeItem(g, item, at.x, at.y) : null) : addItem(g, item);
     if (!next) return setToast(at ? "It doesn't fit there" : "That chest is full");
     if (from.kind === "grid" && from.grid !== "bag") {
@@ -184,16 +232,26 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({ name, heroClas
     else if (t.kind === "slot") wearFromChest(s, chest, d.item, t.slot);
     else if (t.kind === "body") wearFromChest(s, chest, d.item);
     else if (t.kind === "belt") {
-      // Through the bag onto the belt (what was on the belt goes into the bag).
       const g = chestGrid(chest);
-      const bag = beltable(d.item.id) ? addItem(inv.bag, d.item) : null;
-      const next = bag ? toBelt({ ...inv, bag }, d.item.uid, t.index) : null;
-      if (!beltable(d.item.id)) setToast(`The ${def(d.item.id).name.toLowerCase()} doesn't go on the belt`);
-      else if (!next || !g) setToast("No room in the bag");
-      else {
-        onInv(next);
-        s.onChests([[chest, removeItem(g, d.item.uid)]]);
+      if (!beltable(d.item.id)) {
+        setToast(`The ${def(d.item.id).name.toLowerCase()} doesn't go on the belt`);
+        return true;
       }
+      if (!g) return true;
+      let bag = inv.bag;
+      const old = inv.belt[t.index];
+      if (old) {
+        const b = addItem(bag, old);
+        if (!b) {
+          setToast("No room in the bag");
+          return true;
+        }
+        bag = b;
+      }
+      const belt = inv.belt.slice();
+      belt[t.index] = d.item;
+      onInv({ ...inv, bag, belt });
+      s.onChests([[chest, removeItem(g, d.item.uid)]]);
     }
     return true;
   };
@@ -265,6 +323,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({ name, heroClas
       return;
     }
     if (t.kind === "grid") {
+      if (d.from.kind === "grid" || d.from.kind === "belt") {
+        const target = stackTargetAt(inv.bag, d.item, t.x, t.y);
+        const merged = target ? stackInto(inv.bag, d.item, target.item.uid) : null;
+        if (merged) {
+          if (d.from.kind === "grid") onInv({ ...inv, bag: takeQty(merged.grid, d.item.uid, merged.moved) });
+          else onInv({ ...inv, bag: merged.grid, belt: takeOffBelt(inv.belt, d.from.index, merged.moved) });
+          return;
+        }
+      }
       if (d.from.kind === "belt") {
         const next = fromBelt(inv, d.from.index, t);
         if (next) onInv(next);
@@ -707,6 +774,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({ name, heroClas
             }}
           >
             {item ? <ItemIcon id={item.id} icons={icons} w={beltSize - 10} h={beltSize - 10} /> : null}
+            {item && (item.qty ?? 1) > 1 ? (
+              <div style={{ position: "absolute", right: 3, bottom: 1, fontSize: Math.max(9, beltSize * 0.25), fontWeight: 800, color: "#fff2b0", textShadow: "0 1px 2px #000", pointerEvents: "none" }}>{item.qty}</div>
+            ) : null}
             <div style={{ position: "absolute", left: 3, top: 1, fontSize: 10, fontWeight: 800, color: "#d8c9a8", pointerEvents: "none" }}>{i + 3}</div>
           </div>
         );
