@@ -399,7 +399,7 @@ export function createDungeonView(
   setLevel: (d: DungeonData, level: LevelData) => void;
   clearCrypt: () => void;
   updateLights: (dt: number, ex: number, ez: number, lamps: CryptLamp[], d: DungeonData) => void;
-  renderFrame: (time: number, dt: number, px: number, py: number, pz: number, w: number, h: number) => void;
+  renderFrame: (time: number, dt: number, px: number, py: number, pz: number, w: number, h: number, town?: boolean) => void;
   dispose: () => void;
 } {
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -1362,7 +1362,7 @@ export function createDungeonView(
 
   const _bg = new THREE.Color();
 
-  function renderFrame(time: number, _dt: number, px: number, py: number, pz: number, w: number, h: number) {
+  function renderFrame(time: number, _dt: number, px: number, py: number, pz: number, w: number, h: number, town = false) {
     U.uTime.value = time;
     carried.position.set(px, py + 1.85, pz);
     camera.layers.enable(SEE_THROUGH);
@@ -1388,8 +1388,8 @@ export function createDungeonView(
     }
     setupRTs();
 
-    // 1. Half-resolution depth buffer for contact shadows.
-    if (POST.rtDepth && quality.ao) {
+    // 1. Half-resolution depth buffer for contact shadows (dungeon only: the town skips AO).
+    if (!town && POST.rtDepth && quality.ao) {
       const ao = POST.ao.uniforms;
       ao.uNear.value = camera.near;
       ao.uFar.value = camera.far;
@@ -1417,12 +1417,14 @@ export function createDungeonView(
     renderer.setRenderTarget(POST.rtScene);
     renderer.clear();
 
-    const layerMask = camera.layers.mask;
-    camera.layers.set(EARLY_Z);
-    scene.overrideMaterial = earlyZ;
-    renderer.render(scene, camera);
-    scene.overrideMaterial = null;
-    camera.layers.mask = layerMask;
+    if (!town) {
+      const layerMask = camera.layers.mask;
+      camera.layers.set(EARLY_Z);
+      scene.overrideMaterial = earlyZ;
+      renderer.render(scene, camera);
+      scene.overrideMaterial = null;
+      camera.layers.mask = layerMask;
+    }
 
     renderer.setRenderTarget(POST.rtScene);
     renderer.clear(true, false, false);
@@ -1431,8 +1433,8 @@ export function createDungeonView(
     renderer.render(scene, camera);
     renderer.autoClear = prevAutoClear;
 
-    // 3. Bloom pass.
-    if (quality.bloom && POST.rtScene && POST.rtA && POST.rtB) {
+    // 3. Bloom pass (dungeon only; the town's lamps are drawn without bloom).
+    if (!town && quality.bloom && POST.rtScene && POST.rtA && POST.rtB) {
       POST.thresh.uniforms.tS.value = POST.rtScene.texture;
       POST.thresh.uniforms.uPx.value.set(1 / POST.w, 1 / POST.h);
       renderer.setRenderTarget(POST.rtA);
@@ -1451,7 +1453,7 @@ export function createDungeonView(
     }
 
     // 4. Contact AO pass.
-    if (POST.fin.uniforms.uAO.value > 0 && POST.rtAO) {
+    if (!town && POST.fin.uniforms.uAO.value > 0 && POST.rtAO) {
       POST.ao.uniforms.uRes.value.set(POST.w, POST.h);
       renderer.setRenderTarget(POST.rtAO);
       renderer.render(POST.sAO, POST.qcam);
@@ -1460,11 +1462,22 @@ export function createDungeonView(
 
     // 5. Final composite + tone mapping + gamma.
     if (POST.rtScene && POST.rtA) {
-      POST.fin.uniforms.tS.value = POST.rtScene.texture;
-      POST.fin.uniforms.tB.value = POST.rtA.texture;
-      POST.fin.uniforms.uRes.value.set(POST.w, POST.h);
+      const fu = POST.fin.uniforms;
+      const ao = fu.uAO.value;
+      const bloom = fu.uBloom.value;
+      if (town) {
+        fu.uAO.value = 0;
+        fu.uBloom.value = 0;
+      }
+      fu.tS.value = POST.rtScene.texture;
+      fu.tB.value = POST.rtA.texture;
+      fu.uRes.value.set(POST.w, POST.h);
       renderer.setRenderTarget(null);
       renderer.render(POST.sFinal, POST.qcam);
+      if (town) {
+        fu.uAO.value = ao;
+        fu.uBloom.value = bloom;
+      }
     }
   }
 

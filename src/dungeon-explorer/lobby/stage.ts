@@ -78,13 +78,13 @@ function glowTexture(inner: string, outer: string): THREE.CanvasTexture {
 }
 
 export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions = {}): LobbyStage {
-  const gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-  gl.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+  const gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+  gl.setPixelRatio(1);
   gl.outputColorSpace = THREE.SRGBColorSpace;
   gl.toneMapping = THREE.ACESFilmicToneMapping;
   gl.toneMappingExposure = 1.05;
   gl.shadowMap.enabled = true;
-  gl.shadowMap.type = THREE.PCFSoftShadowMap;
+  gl.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x07060a);
@@ -181,8 +181,12 @@ export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions =
   key.position.set(0.4, 3.4, 1.2);
   key.target.position.set(0, 0.7, -0.4);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.mapSize.set(512, 512);
   key.shadow.bias = -0.0004;
+  // Nothing on the table moves (the candles only flicker their lights): redraw the shadow only
+  // when the sitters change.
+  key.shadow.autoUpdate = false;
+  key.shadow.needsUpdate = true;
   scene.add(key, key.target);
   const cold = new THREE.DirectionalLight(0x7f9cff, 0.55);
   cold.position.set(-4, 2.6, 1.5);
@@ -257,13 +261,18 @@ export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions =
   const ro = new ResizeObserver(resize);
   ro.observe(canvas);
 
-  const clock = new THREE.Clock();
   const tmp = new THREE.Vector3();
   let raf = 0;
-  const frame = () => {
+  // The lobby is mostly still: draw at 40 fps at most, not every display tick.
+  const FRAME_MS = 1000 / 40;
+  let lastDraw = 0;
+  let t = 0;
+  const frame = (now: number) => {
     raf = requestAnimationFrame(frame);
-    const dt = Math.min(0.05, clock.getDelta());
-    const t = clock.elapsedTime;
+    if (lastDraw && now - lastDraw < FRAME_MS - 0.5) return;
+    const dt = lastDraw ? Math.min(0.05, (now - lastDraw) / 1000) : 1 / 40;
+    lastDraw = now;
+    t += dt;
     for (const f of flames) {
       const k = 0.82 + 0.12 * Math.sin(t * 9.3 + f.phase) + 0.08 * Math.sin(t * 23.1 + f.phase * 2.7);
       f.light.intensity = f.base * k;
@@ -332,6 +341,7 @@ export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions =
           if (heroKit) wear(p, heroKit);
           seat(p, 0);
           scene.add(p.group, p.fx);
+          key.shadow.needsUpdate = true;
           if (!iconsDone && opts.onIcons) {
             iconsDone = true;
             opts.onIcons(renderGearIcons(p, gl));
@@ -364,6 +374,7 @@ export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions =
           scene.remove(slot.body.group, slot.body.fx);
           slot.body.dispose();
           slot.body = null;
+          key.shadow.needsUpdate = true;
         }
         if (!want) continue;
         createPaladin(gl, { character: want.spec })
@@ -377,6 +388,7 @@ export function createLobbyStage(canvas: HTMLCanvasElement, opts: StageOptions =
             seat(p, i + 1);
             slot.body = p;
             scene.add(p.group, p.fx);
+            key.shadow.needsUpdate = true;
           })
           .catch((err: unknown) => console.error("lobby: a guest failed to build", err));
       }

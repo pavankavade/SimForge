@@ -35,10 +35,13 @@ export interface Town {
   npcSpots: () => Array<{ x: number; z: number }>;
   /** Where the Arena Master stands by the fighting ground gate (m), or null while loading. */
   arenaMasterSpot: () => { x: number; z: number } | null;
+  /** Resolves once the shell, its models, the tavern's folk and the shaders are ready to draw. */
+  ready: Promise<void>;
   /** Show the town (and its lights) or hide it while he is below. */
   setActive: (on: boolean) => void;
-  /** The nearest lamp's shadow (off on the lower graphics settings, graphics.ts). */
-  setShadows: (on: boolean) => void;
+  /** The nearest lamp's shadow (off on the lower graphics settings, graphics.ts) and how many
+   * lamps are lit at once (0: the whole pool; graphics.ts roomLights). */
+  setShadows: (on: boolean, pool?: number) => void;
   /** One open place now: kept for callers (no part is swapped out). */
   setZone: (zone: "in" | "out") => void;
   zone: () => "in" | "out";
@@ -92,15 +95,28 @@ function worldUV(g: THREE.BufferGeometry, tile: number) {
   uv.needsUpdate = true;
 }
 
-/** Boxes and shapes bucketed by material, merged into one mesh each at the end. */
+/** Coarse zone of a point: meshes are merged per material and zone, so frustum culling can drop
+ * the rooms he is not looking at (one merged mesh per material could never be culled). */
+function zoneOf(x: number, y: number, z: number): string {
+  if (y > 3.6) return "up";
+  if (z < 0) return x < -32 || x > 32 ? "wall" : "street";
+  if (x < -9.5) return "tavern";
+  if (x > 9.5) return "arena";
+  return "hall";
+}
+
+/** Boxes and shapes bucketed by material and zone, merged into one mesh each at the end. */
 class Builder {
-  private buckets = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; shadow: boolean }>();
+  private buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; shadow: boolean }>();
   constructor(private tiles: Map<THREE.Material, number>) {}
   private push(mat: THREE.Material, g: THREE.BufferGeometry, shadow = true) {
-    let b = this.buckets.get(mat);
+    g.computeBoundingBox();
+    const c = g.boundingBox ? g.boundingBox.getCenter(new THREE.Vector3()) : new THREE.Vector3();
+    const key = `${mat.uuid}|${zoneOf(c.x, c.y, c.z)}`;
+    let b = this.buckets.get(key);
     if (!b) {
-      b = { geos: [], shadow };
-      this.buckets.set(mat, b);
+      b = { mat, geos: [], shadow };
+      this.buckets.set(key, b);
     }
     b.geos.push(g);
   }
@@ -127,7 +143,7 @@ class Builder {
     this.push(mat, g);
   }
   build(parent: THREE.Object3D, owned: Array<{ dispose: () => void }>) {
-    this.buckets.forEach((b, mat) => {
+    this.buckets.forEach((b) => {
       // Merge indexed and non-indexed apart (mergeGeometries wants one kind).
       const idx = b.geos.filter((g) => !!g.index);
       const non = b.geos.filter((g) => !g.index);
@@ -137,7 +153,7 @@ class Builder {
         for (const g of list) g.dispose();
         if (!merged) continue;
         owned.push(merged);
-        const m = new THREE.Mesh(merged, mat);
+        const m = new THREE.Mesh(merged, b.mat);
         // Walls and floors only take shadows: a point light's shadow redraws every caster six
         // times a frame, and the characters and furniture are what need to cast.
         m.castShadow = false;
@@ -295,13 +311,28 @@ const scanLoader = new THREE.TextureLoader();
  * A scanned PBR surface from public/dungeon-explorer/assets/materials (1K maps, the same family as
  * the dungeon's stone and plaster), optionally tinted. Its maps are shared by `variant`s.
  */
-function scanned(dir: string, file: string, own: (t: THREE.Texture) => void, opts: { tint?: number; roughness?: number; normal?: number } = {}) {
+function scanned(
+  dir: string,
+  file: string,
+  own: (t: THREE.Texture) => void,
+  opts: { tint?: number; roughness?: number; normal?: number } = {},
+  pending?: Array<Promise<void>>,
+  loaded?: THREE.Texture[],
+) {
   const tex = (map: string, srgb: boolean) => {
-    const t = scanLoader.load(`/assets/materials/${dir}/${file}_${map}.jpg`);
+    let done!: () => void;
+    pending?.push(new Promise<void>((r) => (done = r)));
+    const t = scanLoader.load(
+      `/assets/materials/${dir}/${file}_${map}.jpg`,
+      () => done?.(),
+      undefined,
+      () => done?.(),
+    );
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.anisotropy = 8;
     own(t);
+    loaded?.push(t);
     return t;
   };
   const maps = { map: tex("baseColor", true), normalMap: tex("normal", false), roughnessMap: tex("roughness", false) };
@@ -372,7 +403,7 @@ interface Lamp {
 
 // ---- The town ----------------------------------------------------------------------------------
 
-export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
+export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene, camera?: THREE.Camera, direct = false): Town {
   const group = new THREE.Group();
   group.name = "town";
   scene.add(group);
@@ -386,6 +417,12 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
   const ownTex = (t: THREE.Texture) => {
     owned.push(t);
   };
+  // What the loading screen waits for: the scanned maps, the placed models and the tavern's folk.
+  const scanLoads: Array<Promise<void>> = [];
+  const scanTextures: THREE.Texture[] = [];
+  const propLoads: Array<Promise<unknown>> = [];
+  const scan = (dir: string, file: string, o: { tint?: number; roughness?: number; normal?: number } = {}) =>
+    scanned(dir, file, ownTex, o, scanLoads, scanTextures);
 
   /** Woven cloth (banners, the rugs): the procedural weave, its maps owned here. */
   const fabric = (base: string, seed: number, twoSided: boolean) => {
@@ -400,23 +437,23 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
     return m;
   };
   // Materials: the scans, and a few plain ones for iron, flame and glass.
-  const blocks = scanned("medievalBlocks05", "medieval_blocks_05", ownTex);
-  const wood = scanned("darkWoodenPlanks", "dark_wooden_planks", ownTex, { roughness: 0.9 });
-  const marble = scanned("marble01", "marble_01", ownTex, { tint: 0xfff8ee, roughness: 0.7 });
+  const blocks = scan("medievalBlocks05", "medieval_blocks_05");
+  const wood = scan("darkWoodenPlanks", "dark_wooden_planks", { roughness: 0.9 });
+  const marble = scan("marble01", "marble_01", { tint: 0xfff8ee, roughness: 0.7 });
   const M = {
     blocks: own(blocks.mat),
     marble: own(marble.mat),
     marbleTrim: own(marble.variant({ tint: 0xf4ecdc, roughness: 0.6 })),
     marbleShade: own(marble.variant({ tint: 0xb8ad98, roughness: 0.75 })),
-    marbleFloor: own(scanned("marbleTiles", "marble_tiles", ownTex, { roughness: 0.45 }).mat),
-    sandstone: own(scanned("sandstoneBlocks", "large_sandstone_blocks", ownTex, { tint: 0xe6dccb }).mat),
+    marbleFloor: own(scan("marbleTiles", "marble_tiles", { roughness: 0.45 }).mat),
+    sandstone: own(scan("sandstoneBlocks", "large_sandstone_blocks", { tint: 0xe6dccb }).mat),
     darkBlocks: own(blocks.variant({ tint: 0x8c867e })),
-    plaster: own(scanned("medievalWall01", "medieval_wall_01", ownTex, { tint: 0xfff2dc }).mat),
-    hallFloor: own(scanned("stoneTiles02", "stone_tiles_02", ownTex, { roughness: 0.85 }).mat),
-    boards: own(scanned("woodFloorWorn", "wood_floor_worn", ownTex, { roughness: 0.8 }).mat),
-    cobbles: own(scanned("cobblestonePavement", "cobblestone_pavement", ownTex).mat),
-    roof: own(matte(scanned("roofTiles", "roof_tiles", ownTex, { tint: 0xe8c8b0 }).mat)),
-    sand: own(scanned("aerialSand", "aerial_sand", ownTex, { tint: 0xf2e2c4 }).mat),
+    plaster: own(scan("medievalWall01", "medieval_wall_01", { tint: 0xfff2dc }).mat),
+    hallFloor: own(scan("stoneTiles02", "stone_tiles_02", { roughness: 0.85 }).mat),
+    boards: own(scan("woodFloorWorn", "wood_floor_worn", { roughness: 0.8 }).mat),
+    cobbles: own(scan("cobblestonePavement", "cobblestone_pavement").mat),
+    roof: own(matte(scan("roofTiles", "roof_tiles", { tint: 0xe8c8b0 }).mat)),
+    sand: own(scan("aerialSand", "aerial_sand", { tint: 0xf2e2c4 }).mat),
     wood: own(wood.mat),
     lightWood: own(wood.variant({ tint: 0xd8b48a, roughness: 0.85 })),
     iron: own(new THREE.MeshStandardMaterial({ color: 0x232325, roughness: 0.5, metalness: 0.85 })),
@@ -480,7 +517,11 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
       flame(x + Math.sin(a) * d, y, z + Math.cos(a) * d, 2.4 - d * 1.4);
     }
   };
-  const M3 = (path: string, at: [number, number, number], o: { yaw?: number; pitch?: number; roll?: number; scale?: number } = {}) => placeModel(G, path, at, o, live);
+  const M3 = (path: string, at: [number, number, number], o: { yaw?: number; pitch?: number; roll?: number; scale?: number } = {}) => {
+    const p = placeModel(G, path, at, o, live);
+    propLoads.push(p);
+    return p;
+  };
   /** A flat sign on a wall face, `nx, nz` the way it faces (along an axis). */
   const sign = (lines: string[], x: number, y: number, z: number, nx: number, nz: number, w: number, h: number, bg = "#2c1c0e", fg = "#f2d27a") => {
     const tex = own(signTexture(lines, bg, fg, 512, Math.round((512 * h) / w)));
@@ -1176,7 +1217,12 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
       const slot = { pivot: null as THREE.Object3D | null, open: 0, target: 0 };
       chestLids[ri].push(slot);
       M3("rooms/treasure_chest", [c.x, Y, c.z], { yaw: -Math.PI / 2 }).then((o) => {
-        if (o) slot.pivot = hingeLid(o);
+        if (o) {
+          o.traverse((m) => {
+            m.castShadow = false;
+          });
+          slot.pivot = hingeLid(o);
+        }
       });
     });
     // The door: a plank leaf with iron bands, hung on the west post; a plaque over it.
@@ -1309,11 +1355,16 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
       light.shadow.normalBias = 0.04;
       light.shadow.camera.near = 0.2;
       light.shadow.camera.far = 20;
+      // A point light's shadow redraws the whole town six times: only when asked (throttled below).
+      light.shadow.autoUpdate = false;
+      light.shadow.needsUpdate = true;
     }
     group.add(light);
     slots.push({ light, lamp: null, leaving: false });
   }
   let lampCheck = 0;
+  let shadowCheck = 0;
+  let poolSize = slots.length;
 
   B.build(group, owned);
   group.traverse((o) => {
@@ -1332,35 +1383,50 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
     leg: number;
     wait: number;
     t: number;
+    accDt: number;
+    stepN: number;
   }
   const npcs: Npc[] = L.NPCS.map((plan) => {
     const at = plan.kind === "sit" ? plan.seat! : plan.route![0];
-    return { plan, p: null, x: at.x, z: at.z, yaw: plan.kind === "sit" ? plan.seat!.yaw : (plan.route![0].face ?? 0), prevYaw: 0, leg: 0, wait: 0, t: plan.seed };
+    return { plan, p: null, x: at.x, z: at.z, yaw: plan.kind === "sit" ? plan.seat!.yaw : (plan.route![0].face ?? 0), prevYaw: 0, leg: 0, wait: 0, t: plan.seed, accDt: 0, stepN: 0 };
   });
-  void (async () => {
-    for (const n of npcs) {
-      let s = (0x7a11 + n.plan.seed * 104729) >>> 0;
-      const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
-      try {
-        const p = await createPaladin(gl, { character: randomSpec(rnd) });
-        if (!alive) {
-          p.dispose();
-          return;
-        }
-        p.materials.setEnvIntensity(0.45);
-        for (const slot of ARMOR_SLOTS) p.setEquipped(slot, false);
-        for (const slot of n.plan.dress) p.setEquipped(slot as ArmorSlot, true);
-        p.group.rotation.order = "YXZ";
-        p.group.position.set(n.x, 0, n.z);
-        p.group.rotation.y = n.yaw;
-        group.add(p.group, p.fx);
-        n.p = p;
-      } catch (err) {
-        console.error("townsfolk failed to load", err);
+  // The tavern's own folk (where he arrives) are built together behind the loading screen; the rest
+  // one at a time as he first comes near them, so a visit never builds all thirteen up front.
+  const buildNpc = async (n: Npc) => {
+    if (!alive) return;
+    let s = (0x7a11 + n.plan.seed * 104729) >>> 0;
+    const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+    try {
+      const p = await createPaladin(gl, { character: randomSpec(rnd) });
+      if (!alive) {
+        p.dispose();
+        return;
       }
-      await new Promise((r) => setTimeout(r, 0));
+      p.materials.setEnvIntensity(0.45);
+      for (const slot of ARMOR_SLOTS) p.setEquipped(slot, false);
+      for (const slot of n.plan.dress) p.setEquipped(slot as ArmorSlot, true);
+      p.group.rotation.order = "YXZ";
+      p.group.position.set(n.x, 0, n.z);
+      p.group.rotation.y = n.yaw;
+      group.add(p.group, p.fx);
+      n.p = p;
+    } catch (err) {
+      console.error("townsfolk failed to load", err);
     }
-  })();
+  };
+  let npcChain: Promise<void> = Promise.resolve();
+  const startedNpcs = new Set<Npc>();
+  const startNpc = (n: Npc) => {
+    if (startedNpcs.has(n)) return;
+    startedNpcs.add(n);
+    npcChain = npcChain
+      .then(() => buildNpc(n))
+      .then(() => new Promise<void>((r) => setTimeout(r, 0)));
+  };
+  const tavernNpcs = npcs.filter((n) => Math.hypot(n.x - L.SPAWN.tavern.x, n.z - L.SPAWN.tavern.z) < 14);
+  for (const n of tavernNpcs) startedNpcs.add(n);
+  const tavernFolk = Promise.all(tavernNpcs.map((n) => buildNpc(n)));
+  let npcCheck = 0;
 
   const playerAt = new THREE.Vector3();
   const updateNpc = (n: Npc, dt: number) => {
@@ -1459,6 +1525,44 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
   L.ROOMS.forEach((_, i) => setPlaque(i, false));
   let active = true;
 
+  // Ready to draw: the maps and models are in, the tavern's folk are made, the shaders compiled and
+  // the maps uploaded — all behind the loading overlay, not on the first frame that shows town.
+  const ready = Promise.all([
+    ...scanLoads,
+    ...propLoads.map((p) => p.catch((err) => console.warn("town prop failed to load", err))),
+    tavernFolk,
+  ]).then(() => {
+    if (!alive) return;
+    for (const t of scanTextures) {
+      try {
+        gl.initTexture(t);
+      } catch {
+        // not uploaded; the first draw will upload it
+      }
+    }
+    if (!camera) return;
+    const tm = gl.toneMapping;
+    const te = gl.toneMappingExposure;
+    const cs = gl.outputColorSpace;
+    if (direct) {
+      gl.toneMapping = THREE.CustomToneMapping;
+      gl.outputColorSpace = THREE.SRGBColorSpace;
+    }
+    // Compiled with the town shown, so the light count matches the frame it is first drawn in.
+    const wasVisible = group.visible;
+    group.visible = true;
+    try {
+      gl.compile(scene, camera);
+    } catch (err) {
+      console.warn("town shader warm-up failed", err);
+    } finally {
+      group.visible = wasVisible && active;
+      gl.toneMapping = tm;
+      gl.toneMappingExposure = te;
+      gl.outputColorSpace = cs;
+    }
+  });
+
   const dynamicSolids = () => {
     const out: L.Solid[] = [];
     doors.forEach((d, i) => {
@@ -1473,6 +1577,7 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
 
   return {
     group,
+    ready,
     dynamicSolids,
     solid: (x, y, z) => L.solidAt(x, y, z, 0, dynamicSolids()),
     air: (x, y, z, top, bottom) => L.airAt(x, y, z, top, bottom, dynamicSolids()),
@@ -1503,8 +1608,10 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
     // One open place: there is nothing to swap.
     setZone() {},
     zone: () => "in",
-    setShadows(on) {
+    setShadows(on, pool = 0) {
       slots[0].light.castShadow = on;
+      slots[0].light.shadow.needsUpdate = true;
+      poolSize = pool > 0 ? Math.max(2, Math.min(slots.length, pool + 1)) : slots.length;
     },
     setActive(on) {
       active = on;
@@ -1515,13 +1622,46 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
         s.leaving = false;
       }
       lampCheck = 0;
+      if (on) slots[0].light.shadow.needsUpdate = true;
     },
     update(dt, time, player) {
       if (!active) return;
       playerAt.copy(player);
       const inside = L.indoors(player.x, player.z);
-      // Townsfolk near enough to matter animate.
-      for (const n of npcs) if (n.p && Math.hypot(n.x - player.x, n.z - player.z) < 34) updateNpc(n, dt);
+      // Townsfolk he has come near are built (nearest first, one at a time in the background).
+      npcCheck -= dt;
+      if (npcCheck <= 0) {
+        npcCheck = 0.35;
+        const waiting = npcs.filter((n) => !startedNpcs.has(n) && Math.hypot(n.x - player.x, n.z - player.z) < 22);
+        waiting.sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z));
+        for (const n of waiting.slice(0, 2)) startNpc(n);
+      }
+      // Townsfolk near enough to matter animate (seated or >10m away step every other frame) and are
+      // drawn; the far ones are hidden.
+      for (const n of npcs) {
+        if (!n.p) continue;
+        const dist = Math.hypot(n.x - player.x, n.z - player.z);
+        if (dist >= 24) {
+          if (n.p.group.visible) {
+            n.p.group.visible = false;
+            n.p.fx.visible = false;
+          }
+          continue;
+        }
+        if (!n.p.group.visible) {
+          n.p.group.visible = true;
+          n.p.fx.visible = true;
+        }
+        if (n.plan.kind === "sit" || dist > 10) {
+          n.accDt += dt;
+          if ((n.stepN++ & 1) === 0) {
+            updateNpc(n, n.accDt);
+            n.accDt = 0;
+          }
+        } else {
+          updateNpc(n, dt);
+        }
+      }
       for (const d of doors) {
         d.open += (d.target - d.open) * (1 - Math.exp(-dt * 5));
         d.pivot.rotation.y = -1.5 * d.open;
@@ -1563,7 +1703,7 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
         lampCheck = 0.15;
         const score = (l: Lamp) => l.at.distanceTo(player) + (l.indoors === inside ? 0 : 10);
         const ranked = lamps.slice().sort((a, b) => score(a) - score(b));
-        const want = ranked.slice(0, slots.length);
+        const want = ranked.slice(0, poolSize);
         const first = want[0];
         if (first && slots[0].lamp !== first) {
           if (!slots[0].lamp) {
@@ -1585,6 +1725,13 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
           if (worst && score(worst.lamp!) > score(l) + 3) worst.leaving = true;
         }
         for (let i = 1; i < slots.length; i++) if (slots[i].lamp && want.indexOf(slots[i].lamp!) < 0) slots[i].leaving = true;
+        // The shadow lamp's cube map follows the new lamp, then refreshes only ten times a second.
+        if (first && slots[0].lamp !== first) slots[0].light.shadow.needsUpdate = true;
+      }
+      shadowCheck -= dt;
+      if (shadowCheck <= 0 && slots[0].light.castShadow) {
+        shadowCheck = 0.1;
+        slots[0].light.shadow.needsUpdate = true;
       }
       for (const s of slots) {
         const l = s.lamp;
@@ -1667,6 +1814,7 @@ export function createTown(gl: THREE.WebGLRenderer, scene: THREE.Scene): Town {
     },
     dispose() {
       alive = false;
+      slots[0].light.shadow.dispose();
       scene.remove(group);
       for (const n of npcs) n.p?.dispose();
       for (const d of doors) d.tex?.dispose();

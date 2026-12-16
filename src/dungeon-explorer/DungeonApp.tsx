@@ -469,6 +469,8 @@ interface DungeonSceneProps {
   customizing: boolean;
   /** The game has the controls (no menu or screen open). */
   playing: boolean;
+  /** The lobby is showing over the game: the scene keeps its state but neither simulates nor draws. */
+  paused: boolean;
   /** The inventory is open over the game: he can still walk, run, jump and look, but not fight. */
   freeMove: boolean;
   /** Where the inventory's picture of him goes (null when it is not shown), what he wears in it,
@@ -663,6 +665,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   tallyRef,
   customizing,
   playing,
+  paused,
   freeMove,
   portraitRect,
   kit,
@@ -739,6 +742,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   /** A mimic's bite on its way: when the teeth meet (world time) and where the chest is. */
   const mimicBiteRef = useRef<{ at: number; x: number; z: number } | null>(null);
   const townRef = useRef<TownView | null>(null);
+  const townPromiseRef = useRef<Promise<TownView | null> | null>(null);
   const clockRunningRef = useRef(clockRunning);
   clockRunningRef.current = clockRunning;
   const floorReadyRef = useRef(onFloorReady);
@@ -894,6 +898,11 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   playingRef.current = playing;
   const freeMoveRef = useRef(freeMove);
   freeMoveRef.current = freeMove;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const placeNowRef = useRef(place);
+  placeNowRef.current = place;
+  const aliveRef = useRef(true);
   const portraitRectRef = useRef(portraitRect);
   portraitRectRef.current = portraitRect;
   const kitRef = useRef(kit);
@@ -922,19 +931,19 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     persp.far = 240;
     persp.updateProjectionMatrix();
 
+    aliveRef.current = true;
     const view = createDungeonView(gl, scene, persp);
     viewRef.current = view;
     // The entrance market (stalls per floor; the merchants are built once, in the background).
     const market = createMarket(gl, scene);
     marketRef.current = market;
-    // The town over the dungeon (built once; hidden while he is below).
-    const town = createTown(gl, scene);
-    town.setActive(false);
-    townRef.current = town;
 
     return () => {
-      town.dispose();
+      aliveRef.current = false;
+      // The town is built lazily (the first time he enters it), so dispose whatever there is now.
+      townRef.current?.dispose();
       townRef.current = null;
+      townPromiseRef.current = null;
       market.dispose();
       marketRef.current = null;
       dressingRef.current?.dispose();
@@ -956,7 +965,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   qualityRef.current = quality;
   useEffect(() => {
     viewRef.current?.setQuality(quality);
-    townRef.current?.setShadows(quality.shadows);
+    townRef.current?.setShadows(quality.shadows, quality.roomLights);
     bodiesRef.current?.setNearSkeletons(quality.nearSkeletons);
     setClothRate(quality.clothHz);
   }, [quality]);
@@ -1047,8 +1056,12 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
   specRef.current = spec;
   const buildSerialRef = useRef(0);
   const shownSerialRef = useRef(0);
+  const builtSpecRef = useRef("");
   const unmountedRef = useRef(false);
   useEffect(() => {
+    // Hidden in the lobby: wait until he is back in the game (the lobby has its own picture of him).
+    if (pausedRef.current) return;
+    if (paladinRef.current && builtSpecRef.current === specKey) return;
     const serial = ++buildSerialRef.current;
     const first = !paladinRef.current;
     onCharacterBusy(true);
@@ -1060,6 +1073,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
             return;
           }
           shownSerialRef.current = serial;
+          builtSpecRef.current = specKey;
           p.materials.setEnvIntensity(0.45);
           const eq = equipmentRef.current;
           dressGear(p, eq);
@@ -1083,7 +1097,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         });
     }, first ? 0 : 220);
     return () => window.clearTimeout(timer);
-  }, [gl, scene, specKey, onCharacterBusy]);
+  }, [gl, scene, specKey, onCharacterBusy, paused]);
 
   // The inventory's picture of him: a second copy on a little stage of its own (portrait.ts), built
   // the first time the inventory is opened and rebuilt when his look changes.
@@ -1288,7 +1302,8 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
         onClang: () => sfxRef.current?.clang(),
       },
       (built, total) => {
-        if (!worldRef.current) onHudUpdate({ loading: `Raising the dead... ${built} / ${total}` });
+        // Only while a dive is loading: in town the loading screen is the town's own.
+        if (!worldRef.current && placeNowRef.current === "dungeon") onHudUpdate({ loading: `Raising the dead... ${built} / ${total}` });
       }
     );
     bodiesPromiseRef.current = promise;
@@ -1655,14 +1670,46 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     [showDealt]
   );
 
-  // In town: the dungeon put away, the town shown, and he stands in the tavern or on the dais.
   const placedVisitRef = useRef(-1);
+  const townVisitRef = useRef(townVisit);
+  townVisitRef.current = townVisit;
+  /** The town, built the first time he enters it (never while he is in the lobby or the dungeon). */
+  const ensureTown = useCallback((): Promise<TownView | null> => {
+    if (townRef.current) return Promise.resolve(townRef.current);
+    if (!townPromiseRef.current) {
+      const town = createTown(gl, scene, camera, qualityRef.current.direct);
+      town.setActive(false);
+      town.setShadows(qualityRef.current.shadows, qualityRef.current.roomLights);
+      townRef.current = town;
+      townPromiseRef.current = town.ready.then(
+        () => (aliveRef.current ? town : null),
+        (err) => {
+          console.warn("town failed to warm up", err);
+          return aliveRef.current ? town : null;
+        },
+      );
+    }
+    return townPromiseRef.current;
+  }, [gl, scene, camera]);
+
+  // In town: the dungeon put away, the town shown, and he stands in the tavern or on the dais.
   const enterTown = useCallback(() => {
     const view = viewRef.current;
-    const town = townRef.current;
-    if (!view || !town) return;
-    placedVisitRef.current = townVisit;
-    view.clearCrypt();
+    if (!view) return;
+    const visit = townVisit;
+    if (placedVisitRef.current === visit) return;
+    placedVisitRef.current = visit;
+    // The first visit builds the town behind the loading overlay and waits for it (and the hero).
+    if (!townRef.current) onHudUpdate({ loading: "Opening the tavern doors..." });
+    void (async () => {
+      const town = await ensureTown();
+      if (!town || !aliveRef.current || pausedRef.current || townVisitRef.current !== visit || placeNowRef.current !== "town") {
+        if (!town) placedVisitRef.current = -1;
+        return;
+      }
+      for (let i = 0; i < 160 && !paladinRef.current && aliveRef.current; i++) await new Promise((r) => setTimeout(r, 20));
+      if (!aliveRef.current || pausedRef.current || townVisitRef.current !== visit || placeNowRef.current !== "town") return;
+      view.clearCrypt();
     view.group.visible = false;
     dressingRef.current?.dispose();
     dressingRef.current = null;
@@ -1763,13 +1810,14 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       escaped: false,
       interact: null,
     });
-  }, [townVisit, arrival, onHudUpdate, containersRef, rentedRef, arenaSimRef, arenaBoutRef, strikeSimMob]);
+    })();
+  }, [townVisit, arrival, onHudUpdate, containersRef, rentedRef, arenaSimRef, arenaBoutRef, strikeSimMob, ensureTown]);
 
   // The town as soon as he is in it (once per visit; menu changes to the next dive don't move him).
   useEffect(() => {
-    if (place !== "town" || placedVisitRef.current === townVisit) return;
+    if (paused || place !== "town" || placedVisitRef.current === townVisit) return;
     enterTown();
-  }, [place, townVisit, enterTown]);
+  }, [paused, place, townVisit, enterTown]);
 
   // Build a dungeon floor when he goes down (and again when seed, rooms or theme change below).
   useEffect(() => {
@@ -2174,6 +2222,14 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     const view = viewRef.current;
     const world = worldRef.current;
     if (!view || !world) return;
+    // In the lobby the game keeps its state but neither simulates nor draws (the canvas is hidden).
+    if (pausedRef.current) {
+      paceRef.current.prevTick = 0;
+      paceRef.current.budget = 0;
+      lastFrameRef.current = 0;
+      return;
+    }
+    if (size.width < 2 || size.height < 2) return;
 
     // The frame cap: a budget of real time, spent one frame interval at a time, so a 100 cap gives
     // about 100 frames on a 120 Hz screen too (five drawn in six) and skipped ticks draw nothing.
@@ -3724,7 +3780,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
     // Update nearest shadow lamps + render multi-pass crypt frame.
     if (fl) view.updateLights(dt, eyeX / CELL_M, eyeZ / CELL_M, fl.lamps, fl.dungeon);
     // The carried lantern rides half a metre above the helm so it lights the steel without burning it out.
-    view.renderFrame(world.time, dt, lightX, lightY, lightZ, size.width, size.height);
+    view.renderFrame(world.time, dt, lightX, lightY, lightZ, size.width, size.height, world.place === "town");
     // What this frame cost (graphics.ts frameStats: the FPS counter and `?perf`).
     frameStats.cpuMs += (performance.now() - now - frameStats.cpuMs) * 0.1;
     frameStats.dpr = gl.getPixelRatio();
@@ -4405,6 +4461,21 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
   const [inLobby, setInLobby] = useState(() => !(resumeRun && account));
   const inLobbyRef = useRef(inLobby);
   inLobbyRef.current = inLobby;
+  // The game's renderer and scene are built the first time he leaves the lobby and then kept
+  // (hidden while he is back in the lobby, so a visit there never reloads town, models or hero).
+  // A couple of frames pass first so the loading overlay paints before the build starts.
+  const [canvasMounted, setCanvasMounted] = useState(false);
+  useEffect(() => {
+    if (inLobby || canvasMounted) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setCanvasMounted(true));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [inLobby, canvasMounted]);
   const [lobbyTab, setLobbyTab] = useState<LobbyTab>("play");
   // A screen opened from a lobby tab: a merchant, a stash chest, his gear, or the user list.
   type LobbySub = { kind: "shop"; i: number } | { kind: "users" } | null;
@@ -5175,7 +5246,8 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
         touchAction: "none",
       }}
     >
-      {inLobby ? null : (
+      {canvasMounted ? (
+      <div style={{ position: "fixed", inset: 0, visibility: inLobby ? "hidden" : "visible", pointerEvents: inLobby ? "none" : "auto" }}>
       <Canvas
         flat
         linear
@@ -5219,6 +5291,7 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
           tallyRef={runTallyRef}
           customizing={showcasing}
           playing={screen === "play"}
+          paused={inLobby}
           freeMove={screen === "inventory"}
           portraitRect={screen === "inventory" && !(isPortrait || viewport.w < 760) ? inventoryFrame : null}
           kit={equipment}
@@ -5280,7 +5353,8 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
           warmArenaHumansRef={warmArenaHumansRef}
         />
       </Canvas>
-      )}
+      </div>
+      ) : null}
 
       {inLobby ? (
         <LobbyView
@@ -6723,6 +6797,8 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
             inset: 0,
             background: "rgba(5, 6, 8, 0.92)",
             display: "flex",
+            flexDirection: "column",
+            gap: 18,
             alignItems: "center",
             justifyContent: "center",
             fontSize: 16,
@@ -6730,7 +6806,18 @@ export const DungeonApp: React.FC<DungeonAppProps> = ({ backHref }) => {
             zIndex: 20,
           }}
         >
-          {hud.loading}
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              border: "3px solid rgba(255,255,255,0.16)",
+              borderTopColor: "#ffd84d",
+              borderRadius: "50%",
+              animation: "deSpin 0.8s linear infinite",
+            }}
+          />
+          <div>{hud.loading}</div>
+          <style>{"@keyframes deSpin { to { transform: rotate(360deg); } }"}</style>
         </div>
       ) : null}
     </div>
