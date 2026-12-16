@@ -1,7 +1,7 @@
 // A door in every doorway arch: Poly Haven's castle door (CC0) at its own size, frame and both
 // leaves, set in a thin wall of dressed stone that fills the rest of the arch. The wall stands only
 // in the door's plane, so the passage is its full width on either side. Doors start shut: E opens
-// works the one in front of the paladin: opening it is a two-second push (the leaves creak ajar
+// works the one in front of the paladin: opening it is a one-second push (the leaves creak ajar
 // meanwhile), closing it is at once. It swings away from whoever opens it. A shut door (and the
 // stone round it) stops him, the monsters (who cannot open doors) and the camera.
 // The rare wide openings (halls) have no door.
@@ -262,7 +262,7 @@ export function createDoors(scene: THREE.Scene, d: DungeonData, cellM: number, s
     },
     update(dt) {
       for (const dr of doors) {
-        dr.open += (dr.target - dr.open) * (1 - Math.exp(-dt * 3.2));
+        dr.open += (dr.target - dr.open) * (1 - Math.exp(-dt * 6.4));
         const [l, r] = pivots[dr.id];
         const ang = dr.open * 1.55 * dr.swing;
         l.rotation.y = -ang;

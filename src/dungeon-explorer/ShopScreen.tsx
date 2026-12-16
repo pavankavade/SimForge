@@ -1,12 +1,15 @@
 // Trading at a stall: the merchant's name and greeting, Buy and Sell tabs, the wares with their
-// stats and price, and the paladin's gold. Buying puts a new piece in his bag (if it fits); selling
-// lists what he carries that this merchant deals in (worn pieces must come off first). The
-// merchants with nothing yet say so. Click a row to pick it, double-click (or the button) to deal.
+// stats and price, and the paladin's gold. Buying puts a new piece in his bag (if it fits); besides
+// their plain stock, gear merchants offer a few randomly rolled, rarer pieces at a premium. Selling
+// lists what he carries that this merchant deals in (worn pieces must come off first); shift-click
+// picks several at once, and Sell all clears the sellable bag. Click a row to pick it, double-click
+// (or the button) to deal.
 import React, { useEffect, useMemo, useState } from "react";
 import { RARITY, addItem, def, itemOf, newItem, removeItem, type ItemDef, type ItemInst } from "./items";
 import { ItemIcon, type Icons } from "./itemsUi";
-import { buyQty, buysItem, css, priceOf, sellPriceOf, type Merchant } from "./merchants";
+import { buyQty, buysItem, css, premiumWares, priceOf, priceOfItem, sellPriceOf, soldPremium, type Merchant } from "./merchants";
 import type { PlayerInv } from "./playerInv";
+import { modLine } from "./stats";
 
 const GOLD = "#ffd84d";
 const LINE = "rgba(214,186,128,0.22)";
@@ -38,25 +41,32 @@ interface Row {
   item?: ItemInst;
 }
 
-/** The row's item as it is (a bag item at its own rarity; stock at its base). */
+/** The row's item as it is (a bag item or premium ware at its own rarity; plain stock at its base). */
 const rowDef = (r: Row): ItemDef => (r.item ? itemOf(r.item) : def(r.id));
 
 export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, icons, onClose, compact, touch }) => {
   // A merchant with nothing for sale opens on the sell tab (they all buy loot).
   const [tab, setTab] = useState<Tab>(merchant.stock.length ? "buy" : "sell");
   const [pick, setPick] = useState<string | null>(null);
+  const [multi, setMulti] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
 
-  const rows = useMemo<Row[]>(
-    () =>
-      tab === "buy"
-        ? merchant.stock.map((id) => ({ key: id, id }))
-        : inv.bag.items.filter((p) => buysItem(merchant, p.item.id)).map((p) => ({ key: p.item.uid, id: p.item.id, item: p.item })),
-    [tab, merchant, inv]
-  );
+  const rows = useMemo<Row[]>(() => {
+    if (tab === "buy") {
+      const plain = merchant.stock.map((id): Row => ({ key: id, id }));
+      const rare = premiumWares(merchant).map((item): Row => ({ key: `premium:${item.uid}`, id: item.id, item }));
+      return plain.concat(rare);
+    }
+    return inv.bag.items.filter((p) => buysItem(merchant, p.item.id)).map((p) => ({ key: p.item.uid, id: p.item.id, item: p.item }));
+  }, [tab, merchant, inv]);
   useEffect(() => {
     if (!pick || !rows.some((r) => r.key === pick)) setPick(rows[0]?.key ?? null);
   }, [rows, pick]);
+  useEffect(() => {
+    if (!multi.length) return;
+    const live = multi.filter((k) => rows.some((r) => r.key === k));
+    if (live.length !== multi.length) setMulti(live);
+  }, [rows, multi]);
   useEffect(() => {
     if (!note) return;
     const t = window.setTimeout(() => setNote(null), 1800);
@@ -68,34 +78,85 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
     return worn + inv.bag.items.filter((p) => p.item.id === id).length;
   };
 
+  const buyPrice = (r: Row): number => (r.item ? priceOfItem(r.item) : priceOf(r.id));
+
+  const sellItems = (items: ItemInst[]) => {
+    if (!items.length) return;
+    let gold = 0;
+    let bag = inv.bag;
+    for (const item of items) {
+      gold += sellPriceOf(item);
+      bag = removeItem(bag, item.uid);
+    }
+    onInv({ ...inv, gold: inv.gold + gold, bag });
+    setMulti([]);
+    if (items.length === 1) setNote(`Sold the ${def(items[0].id).name.toLowerCase()} for ${gold} gold.`);
+    else setNote(`Sold ${items.length} items for ${gold} gold.`);
+  };
+
   const act = (r: Row) => {
     const name = def(r.id).name.toLowerCase();
     if (tab === "buy") {
-      const price = priceOf(r.id);
+      const price = buyPrice(r);
       if (inv.gold < price) return setNote("Not enough gold.");
+      if (r.item) {
+        // A rarer ware: one piece, as rolled, that leaves the merchant's stock once bought.
+        const bag = addItem(inv.bag, { ...r.item });
+        if (!bag) return setNote("No room in your bag.");
+        soldPremium(r.item);
+        onInv({ ...inv, gold: inv.gold - price, bag });
+        setNote(`Bought the ${name} for ${price} gold.`);
+        return;
+      }
       const n = buyQty(r.id);
       const bag = addItem(inv.bag, newItem(r.id, n > 1 ? n : undefined));
       if (!bag) return setNote("No room in your bag.");
       onInv({ ...inv, gold: inv.gold - price, bag });
       setNote(n > 1 ? `Bought ${n} ${name} for ${price} gold.` : `Bought the ${name} for ${price} gold.`);
     } else if (r.item) {
-      const gold = sellPriceOf(r.item);
-      onInv({ ...inv, gold: inv.gold + gold, bag: removeItem(inv.bag, r.item.uid) });
-      setNote(`Sold the ${name} for ${gold} gold.`);
+      sellItems([r.item]);
     }
   };
 
-  const empty = merchant.stock.length === 0;
+  const clickRow = (r: Row, e: React.MouseEvent) => {
+    if (tab === "sell" && e.shiftKey) {
+      setMulti((m) => (m.indexOf(r.key) >= 0 ? m.filter((k) => k !== r.key) : m.concat([r.key])));
+    } else if (tab === "sell") {
+      setMulti([]);
+    }
+    setPick(r.key);
+  };
+
+  const goTab = (t: Tab) => {
+    setTab(t);
+    setPick(null);
+    setMulti([]);
+  };
+
+  const empty = merchant.stock.length === 0 && premiumWares(merchant).length === 0;
   const width = compact ? "100%" : "min(460px, 46vw)";
   const picked = rows.find((r) => r.key === pick) ?? null;
   const it = picked ? rowDef(picked) : null;
-  const canAct = picked ? (tab === "buy" ? inv.gold >= priceOf(picked.id) : true) : false;
+  const selected = tab === "sell" ? rows.filter((r) => r.item && multi.indexOf(r.key) >= 0) : [];
+  const multiMode = selected.length > 0;
+  const selectedGold = selected.reduce((a, r) => a + (r.item ? sellPriceOf(r.item) : 0), 0);
+  const allGold = tab === "sell" ? rows.reduce((a, r) => a + (r.item ? sellPriceOf(r.item) : 0), 0) : 0;
+  const canAct = multiMode ? true : picked ? (tab === "buy" ? inv.gold >= buyPrice(picked) : true) : false;
+  const deal = () => {
+    if (multiMode) {
+      const items: ItemInst[] = [];
+      for (const r of selected) if (r.item) items.push(r.item);
+      sellItems(items);
+    } else if (picked) {
+      act(picked);
+    }
+  };
   const first = merchant.name.split(" ")[0];
 
   const tabBtn = (t: Tab, label: string) => (
     <button
       type="button"
-      onClick={() => setTab(t)}
+      onClick={() => goTab(t)}
       style={{
         flex: 1,
         padding: "8px 0",
@@ -158,6 +219,28 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
             {tabBtn("buy", "BUY")}
             {tabBtn("sell", "SELL")}
           </div>
+          {tab === "sell" && rows.length > 0 ? (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "5px 12px", borderBottom: `1px solid ${LINE}` }}>
+              <span style={{ fontSize: 11, color: "#8f8676" }}>{touch ? "Double-tap to sell one" : "Shift-click to select several"}</span>
+              <button
+                type="button"
+                onClick={() => sellItems(rows.map((r) => r.item).filter((x): x is ItemInst => !!x))}
+                style={{
+                  padding: "4px 10px",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  letterSpacing: "0.1em",
+                  borderRadius: 3,
+                  cursor: "pointer",
+                  color: "#f3e6c4",
+                  background: "rgba(214,186,128,0.14)",
+                  border: `1px solid ${LINE}`,
+                }}
+              >
+                SELL ALL ({rows.length}) · {allGold}g
+              </button>
+            </div>
+          ) : null}
           <div style={{ flex: 1, overflowY: "auto", padding: "6px 8px", minHeight: 0 }}>
             {rows.length === 0 ? (
               <div style={{ padding: 24, textAlign: "center", fontSize: 12, color: "#6e675b" }}>
@@ -167,14 +250,15 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
             {rows.map((r) => {
               const item = rowDef(r);
               const col = RARITY[item.rarity].color;
-              const price = tab === "buy" || !r.item ? priceOf(r.id) : sellPriceOf(r.item);
+              const price = tab === "buy" ? buyPrice(r) : r.item ? sellPriceOf(r.item) : priceOf(r.id);
               const owned = tab === "buy" ? have(r.id) : 0;
               const sel = r.key === pick;
+              const inMulti = tab === "sell" && multi.indexOf(r.key) >= 0;
               const dim = tab === "buy" && inv.gold < price;
               return (
                 <div
                   key={r.key}
-                  onClick={() => setPick(r.key)}
+                  onClick={(e) => clickRow(r, e)}
                   onDoubleClick={() => act(r)}
                   style={{
                     display: "flex",
@@ -183,8 +267,8 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
                     padding: "6px 8px",
                     borderRadius: 3,
                     cursor: "pointer",
-                    background: sel ? "rgba(214,186,128,0.14)" : "transparent",
-                    border: sel ? `1px solid ${LINE}` : "1px solid transparent",
+                    background: inMulti ? "rgba(214,186,128,0.22)" : sel ? "rgba(214,186,128,0.14)" : "transparent",
+                    border: inMulti ? `1px solid ${GOLD}` : sel ? `1px solid ${LINE}` : "1px solid transparent",
                   }}
                 >
                   <div style={{ width: 40, height: 40, flex: "0 0 40px", display: "flex", alignItems: "center", justifyContent: "center", background: `radial-gradient(circle, ${col}22, rgba(18,16,14,0.9) 70%)`, border: `1px solid ${col}44`, borderRadius: 3 }}>
@@ -211,15 +295,32 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
           {it && picked ? (
             <div style={{ padding: compact ? "8px 14px" : "12px 20px", borderTop: `1px solid ${LINE}`, display: "flex", alignItems: "center", gap: 12 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, color: RARITY[it.rarity].color, fontWeight: 600 }}>
-                  {it.name} <span style={{ fontSize: 11, color: "#8f8676", fontWeight: 400 }}>{RARITY[it.rarity].label}</span>
-                </div>
-                <div style={{ fontSize: 12, color: "#a69c88", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.note}</div>
+                {multiMode ? (
+                  <>
+                    <div style={{ fontSize: 13, color: GOLD, fontWeight: 600 }}>
+                      {selected.length} item{selected.length === 1 ? "" : "s"} selected
+                    </div>
+                    <div style={{ fontSize: 12, color: "#a69c88" }}>Shift-click to add or remove</div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 13, color: RARITY[it.rarity].color, fontWeight: 600 }}>
+                      {it.name} <span style={{ fontSize: 11, color: "#8f8676", fontWeight: 400 }}>{RARITY[it.rarity].label}</span>
+                    </div>
+                    {picked.item?.mods?.length ? (
+                      <div style={{ fontSize: 11, color: "#8fd0ff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {picked.item.mods.map(modLine).join(" · ")}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: "#a69c88", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.note}</div>
+                    )}
+                  </>
+                )}
               </div>
               <button
                 type="button"
                 disabled={!canAct}
-                onClick={() => act(picked)}
+                onClick={deal}
                 style={{
                   padding: "9px 18px",
                   fontSize: 13,
@@ -232,7 +333,11 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({ merchant, inv, onInv, ic
                   border: canAct ? "1px solid #ffe7a0" : `1px solid ${LINE}`,
                 }}
               >
-                {tab === "buy" ? `BUY ${priceOf(picked.id)}g` : `SELL ${picked.item ? sellPriceOf(picked.item) : 0}g`}
+                {multiMode
+                  ? `SELL ${selected.length} (${selectedGold}g)`
+                  : tab === "buy"
+                    ? `BUY ${buyPrice(picked)}g`
+                    : `SELL ${picked.item ? sellPriceOf(picked.item) : 0}g`}
               </button>
             </div>
           ) : null}

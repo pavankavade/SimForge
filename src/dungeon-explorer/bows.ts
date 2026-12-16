@@ -23,9 +23,9 @@ export interface BowSpec {
 }
 
 export const BOWS: Record<string, BowSpec> = {
-  short_bow: { shape: "short", capacity: 10, drawTime: 0.45, speed: 40, reload: 2.2, tipY: 0.5, tipZ: 0.13 },
-  recurve_bow: { shape: "recurve", capacity: 7, drawTime: 0.65, speed: 52, reload: 2.6, tipY: 0.625, tipZ: 0.15 },
-  long_bow: { shape: "long", capacity: 5, drawTime: 0.95, speed: 64, reload: 3.0, tipY: 0.9, tipZ: 0.17 },
+  short_bow: { shape: "short", capacity: 10, drawTime: 0.45, speed: 40, reload: 1.1, tipY: 0.5, tipZ: 0.13 },
+  recurve_bow: { shape: "recurve", capacity: 7, drawTime: 0.65, speed: 52, reload: 1.3, tipY: 0.625, tipZ: 0.15 },
+  long_bow: { shape: "long", capacity: 5, drawTime: 0.95, speed: 64, reload: 1.5, tipY: 0.9, tipZ: 0.17 },
 };
 
 export const bowSpec = (id: string | undefined): BowSpec | null => (id ? BOWS[id] ?? null : null);

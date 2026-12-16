@@ -3,7 +3,8 @@
 // the woodsmith bows and arrows, the alchemist draughts, bandages and food for the belt, the arcanist
 // the wizard's staff, cloth and the jewellery. For now every one of them buys whatever he brings up
 // from the dungeon.
-import { JEWEL_IDS, armorOfType, def, itemOf, type ItemInst } from "./items";
+import { JEWEL_IDS, armorOfType, def, itemOf, newItem, rollsRarity, type ItemInst, type Rarity } from "./items";
+import { rollMods } from "./stats";
 
 export type MerchantId = "armourer" | "weaponsmith" | "alchemist" | "mage" | "woodsmith";
 
@@ -86,8 +87,65 @@ export const MERCHANTS: Merchant[] = [
 /** A hex colour as CSS (`#rrggbb`). */
 export const css = (hex: number) => `#${("000000" + hex.toString(16)).slice(-6)}`;
 
+// ---- Random rarer wares ---------------------------------------------------------------------
+//
+// Besides the plain stock every merchant always carries, each gear merchant sets out a few pieces
+// that rolled a higher rarity (with modifiers), randomly picked for the session, sold one at a time
+// and priced at their rolled rarity's value.
+
+const PREMIUM_COUNT = 3;
+const PREMIUM_RARITY: Array<[Rarity, number]> = [
+  ["uncommon", 44],
+  ["rare", 30],
+  ["epic", 16],
+  ["legendary", 8],
+  ["unique", 2],
+];
+
+function pickWeighted<T>(rand: () => number, list: Array<[T, number]>): T {
+  let t = rand() * list.reduce((a, [, w]) => a + w, 0);
+  for (const [v, w] of list) {
+    t -= w;
+    if (t <= 0) return v;
+  }
+  return list[list.length - 1][0];
+}
+
+/** The rarer pieces a merchant might have: gear from their stock at a higher rarity, each with mods. */
+function rollPremium(m: Merchant, rand: () => number = Math.random): ItemInst[] {
+  const pool = m.stock.filter((id) => rollsRarity(id));
+  const out: ItemInst[] = [];
+  while (out.length < PREMIUM_COUNT && pool.length) {
+    const id = pool.splice(Math.floor(rand() * pool.length), 1)[0];
+    const rarity = pickWeighted(rand, PREMIUM_RARITY);
+    const item = newItem(id, undefined, rarity);
+    const mods = rollMods(rand, id, rarity);
+    if (mods.length) item.mods = mods;
+    out.push(item);
+  }
+  return out;
+}
+
+const premiumCache: Partial<Record<MerchantId, ItemInst[]>> = {};
+const premiumSold = new Set<string>();
+
+/** The rarer wares this merchant has on the shelves now (random for the session; a bought one is gone). */
+export function premiumWares(m: Merchant): ItemInst[] {
+  const cached = premiumCache[m.id];
+  const list = cached ?? (premiumCache[m.id] = rollPremium(m));
+  return list.filter((it) => !premiumSold.has(it.uid));
+}
+
+/** A rarer piece was bought: it leaves that merchant's stock. */
+export const soldPremium = (item: ItemInst): void => {
+  premiumSold.add(item.uid);
+};
+
 /** What a merchant asks for an item (gold). */
 export const priceOf = (id: string): number => def(id).value * buyQty(id);
+
+/** What a merchant asks for a rolled piece (gold): its value at its own rarity. */
+export const priceOfItem = (item: ItemInst): number => Math.max(1, Math.round(itemOf(item).value));
 
 /** How many come in one purchase: arrows by the stack, everything else one at a time. */
 export const buyQty = (id: string): number => {

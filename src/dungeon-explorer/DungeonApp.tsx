@@ -182,7 +182,7 @@ const HOP_WINDOW_S = 0.16;
 /** Maximum speed multiplier from chaining timed forward hops (subtle cadence boost). */
 const HOP_MAX = 1.12;
 /** Pushing a shut door open takes this long (seconds, before interaction speed); shutting one is at once. */
-const DOOR_PUSH_S = 2;
+const DOOR_PUSH_S = 1;
 
 function responsiveFov(baseVfov: number, width: number, height: number): number {
   const aspect = Math.max(0.35, width / Math.max(1, height));
@@ -3314,7 +3314,7 @@ const DungeonScene: React.FC<DungeonSceneProps> = ({
       }
     }
 
-    // A door: an open one shuts at once; a shut one takes a two-second push (the key again, moving
+    // A door: an open one shuts at once; a shut one takes a one-second push (the key again, moving
     // off or turning away lets go of it). Interaction speed makes the push quicker.
     const doorsHere = doorsRef.current;
     if (doorQueueRef.current >= 0) {
